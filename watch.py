@@ -74,6 +74,10 @@ TIMEOUT = 6
 MAX_LOG_LINES = 500
 SWITCH_WAIT_TOTAL = 70.0   # 发出切回指令后最多等待设备重拨 + 复检的秒数
 
+# 运行数据（日志、指标、状态等）占用的磁盘上限，默认 1GB；可用环境变量 MIFI_STORAGE_LIMIT_MB 调整，0 表示不限制
+STORAGE_LIMIT_BYTES = int(max(0.0, float(os.environ.get("MIFI_STORAGE_LIMIT_MB") or 1024)) * 1024 * 1024)
+MAX_BATTERY_HISTORY = 2016   # 电量/温度历史采样上限（约 33 小时，每分钟 1 条）
+
 ALLOWED_INTERVALS = (5, 10, 15, 20, 30, 60)   # 巡检频率（分钟）
 DEFAULT_INTERVAL = 15
 BATTERY_LOW = 20        # 看护：电量偏低阈值（未充电）
@@ -1075,6 +1079,28 @@ def device_info(timeout: float = 4.0, attempts: int = 2):
     }
 
 
+_avail_cache = {"t": 0.0, "v": None}
+
+
+def device_available(timeout: float = 0.8, attempts: int = 1, cache: float = 2.0) -> bool:
+    """当前电脑是否连在随身 WiFi 设备网络上（设备 UDP 9090 fyapp 接口可响应）。
+
+    返回 False 说明电脑正在使用普通网络（家用/办公 WiFi、有线宽带、手机热点等），
+    而不是随身 WiFi；此时仅公网出口检测可用，切卡与设备遥测不可用。
+    """
+    now = time.time()
+    if cache and _avail_cache["v"] is not None and now - _avail_cache["t"] < cache:
+        return bool(_avail_cache["v"])
+    try:
+        d = device_get("getDevInfo", timeout=timeout, attempts=attempts)
+        ok = isinstance(d, dict)
+    except Exception:
+        ok = False
+    _avail_cache["t"] = now
+    _avail_cache["v"] = ok
+    return ok
+
+
 def switch_to_mobile(timeout: float = 6.0, attempts: int = 2):
     """让设备切回本地移动卡（LOC ISIM，usemnc=7）。返回 (是否成功, 原因/说明)。"""
     payload = (
@@ -1240,6 +1266,151 @@ def _archive_file_for(line: str) -> Path:
     return ARCHIVE_DIR / f"{date}.log"
 
 
+def _runtime_data_files():
+    """运行数据文件：检测日志、按天归档、指标与状态、错误日志（不含用户导出的 CSV 与 settings.json）。"""
+    files = []
+    for p in (LOG_FILE, METRICS_FILE, STATE_FILE, BASE_DIR / "ui-error.log"):
+        try:
+            if p.exists():
+                files.append(p)
+        except Exception:
+            pass
+    try:
+        if ARCHIVE_DIR.exists():
+            files.extend(sorted(ARCHIVE_DIR.glob("*.log")))
+    except Exception:
+        pass
+    return files
+
+
+def storage_usage() -> dict:
+    """当前运行数据占用与上限（字节）。"""
+    used = 0
+    for p in _runtime_data_files():
+        try:
+            used += p.stat().st_size
+        except Exception:
+            pass
+    return {"used_bytes": used, "limit_bytes": STORAGE_LIMIT_BYTES}
+
+
+def _shrink_metrics_file() -> bool:
+    """裁剪 metrics.json 内的大列表，返回是否写入。"""
+    try:
+        raw = json.loads(METRICS_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    if not isinstance(raw, dict):
+        return False
+    changed = False
+    for key, keep in (("events", 120), ("latency", 300), ("battery_history", 600)):
+        seq = raw.get(key)
+        if isinstance(seq, list) and len(seq) > keep:
+            raw[key] = seq[-keep:]
+            changed = True
+    tr = raw.get("traffic")
+    if isinstance(tr, dict):
+        smp = tr.get("samples")
+        if isinstance(smp, list) and len(smp) > 40:
+            tr["samples"] = smp[-40:]
+            changed = True
+    if not changed:
+        return False
+    try:
+        METRICS_FILE.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+        return True
+    except Exception:
+        return False
+
+
+def enforce_storage_limit(force: bool = False) -> bool:
+    """运行数据总占用超过 STORAGE_LIMIT_BYTES 时自动清理最旧的数据，返回是否发生了清理。
+
+    顺序：删除最旧的历史归档日志（保留当天）→ 裁剪 metrics.json 大列表 →
+    清空错误日志 → 截断当天归档 / watch.log（保留最后一段，按行对齐）。
+    """
+    if STORAGE_LIMIT_BYTES <= 0:
+        return False
+    now = time.time()
+    if not force:
+        last = getattr(enforce_storage_limit, "_last", 0.0)
+        if now - last < 20.0:
+            return False
+    enforce_storage_limit._last = now
+    cleaned = False
+    try:
+        total = storage_usage()["used_bytes"]
+        if total <= STORAGE_LIMIT_BYTES:
+            return False
+        today_name = datetime.now().strftime("%Y-%m-%d") + ".log"
+        # 1) 删除最旧的历史归档
+        try:
+            archives = sorted(ARCHIVE_DIR.glob("*.log")) if ARCHIVE_DIR.exists() else []
+        except Exception:
+            archives = []
+        for p in archives:
+            if total <= STORAGE_LIMIT_BYTES:
+                break
+            if p.name == today_name:
+                continue
+            try:
+                sz = p.stat().st_size
+                p.unlink()
+                total -= sz
+                cleaned = True
+            except Exception:
+                pass
+        # 2) 裁剪指标文件
+        if total > STORAGE_LIMIT_BYTES:
+            try:
+                before = METRICS_FILE.stat().st_size
+            except Exception:
+                before = 0
+            if _shrink_metrics_file():
+                try:
+                    after = METRICS_FILE.stat().st_size
+                except Exception:
+                    after = before
+                total -= max(0, before - after)
+                cleaned = True
+        # 3) 清空错误日志
+        err_file = BASE_DIR / "ui-error.log"
+        if total > STORAGE_LIMIT_BYTES:
+            try:
+                if err_file.exists() and err_file.stat().st_size > 0:
+                    sz = err_file.stat().st_size
+                    err_file.write_text("", encoding="utf-8")
+                    total -= sz
+                    cleaned = True
+            except Exception:
+                pass
+        # 4) 仍超出：截断当天归档与 watch.log，保留最后一段（按行对齐）
+        for p in (ARCHIVE_DIR / today_name, LOG_FILE):
+            if total <= STORAGE_LIMIT_BYTES:
+                break
+            try:
+                if not p.exists():
+                    continue
+                sz = p.stat().st_size
+                keep = max(4096, int(STORAGE_LIMIT_BYTES * 0.5))
+                if sz <= keep:
+                    continue
+                with open(p, "rb") as f:
+                    f.seek(-keep, os.SEEK_END)
+                    data = f.read()
+                nl = data.find(b"\n")
+                if nl >= 0:
+                    data = data[nl + 1:]
+                p.write_bytes(data)
+                total -= max(0, sz - len(data))
+                cleaned = True
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return cleaned
+
+
 def append_log(line: str) -> None:
     try:
         if LOG_FILE.exists() and LOG_FILE.stat().st_size > 64 * 1024:
@@ -1258,6 +1429,7 @@ def append_log(line: str) -> None:
             f.write(line + "\n")
     except Exception:
         pass
+    enforce_storage_limit()
 
 
 def list_archives():
@@ -1309,6 +1481,7 @@ def _empty_metrics() -> dict:
     return {
         "latency": [],
         "events": [],
+        "battery_history": [],
         "traffic": {
             "date": "",
             "tx_bytes": 0,
@@ -1353,6 +1526,7 @@ def save_metrics(m: dict) -> None:
         METRICS_FILE.write_text(json.dumps(m, ensure_ascii=False), encoding="utf-8")
     except Exception:
         pass
+    enforce_storage_limit()
 
 
 def _event(m: dict, kind: str, title: str, detail: str = "", t: str = None) -> None:
@@ -1435,8 +1609,9 @@ def record_device(dev, now_ts: float = None) -> None:
             if dev is None:
                 if not flags.get("device_down"):
                     flags["device_down"] = True
-                    _event(m, "device", "随身 WiFi 无响应", "查询不到设备（可能断电、重启中或 WiFi 断开）", ts)
-                save_metrics(m)
+                    _event(m, "device", "未连接随身 WiFi 设备",
+                           "当前为普通网络（或设备已断电、重启中、WiFi 断开），无法读取设备遥测", ts)
+                    save_metrics(m)
                 return
 
             if flags.get("device_down"):
@@ -1517,6 +1692,39 @@ def record_device(dev, now_ts: float = None) -> None:
             if temp_high:
                 flags["temp_high"] = True
 
+            # ---- 电量/温度历史采样（约每分钟 1 条；电量或温度变化 ≥2 时提前采样）----
+            hist = m.setdefault("battery_history", [])
+            if not isinstance(hist, list):
+                hist = []
+                m["battery_history"] = hist
+            if battery is not None or temp is not None:
+                last_h = hist[-1] if hist and isinstance(hist[-1], dict) else None
+                need = False
+                if last_h is None:
+                    need = True
+                else:
+                    try:
+                        gap = now_ts - float(last_h.get("ts") or 0)
+                    except Exception:
+                        gap = 9999.0
+                    if gap >= 55.0:
+                        need = True
+                    elif gap >= 10.0:
+                        lb, lt = last_h.get("battery"), last_h.get("temp")
+                        if (battery is not None and lb is not None and abs(int(battery) - int(lb)) >= 2) or \
+                           (temp is not None and lt is not None and abs(int(temp) - int(lt)) >= 2):
+                            need = True
+                if need:
+                    hist.append({
+                        "ts": round(now_ts, 1),
+                        "t": ts,
+                        "battery": battery,
+                        "charging": 1 if charging else 0,
+                        "temp": temp,
+                    })
+                    if len(hist) > MAX_BATTERY_HISTORY:
+                        del hist[:-MAX_BATTERY_HISTORY]
+
             m["device"] = {
                 "uptime": cur_up,
                 "battery": battery,
@@ -1594,7 +1802,12 @@ def record_latency(now_ts: float = None) -> dict:
     """采集一次延迟/丢包（网关 + 公网），追加到历史并检测断网/恢复事件。"""
     now_ts = time.time() if now_ts is None else now_ts
     ts = datetime.fromtimestamp(now_ts).strftime("%Y-%m-%d %H:%M:%S")
-    gw_ms, gw_loss = ping_stats(DEVICE_HOST, 3, 800)
+    normal = not device_available(timeout=0.6, attempts=1)
+    if normal:
+        # 普通网络（未连接随身 WiFi）：192.168.0.1 不是随身 WiFi 网关，跳过网关探测
+        gw_ms, gw_loss = None, None
+    else:
+        gw_ms, gw_loss = ping_stats(DEVICE_HOST, 3, 800)
     net_ms, net_loss = ping_stats("223.5.5.5", 3, 1200)
     target = "223.5.5.5"
     if net_loss >= 1.0:
@@ -1604,10 +1817,11 @@ def record_latency(now_ts: float = None) -> dict:
     sample = {
         "t": ts,
         "gw_ms": gw_ms,
-        "gw_loss": round(gw_loss * 100),
+        "gw_loss": round(gw_loss * 100) if gw_loss is not None else None,
         "net_ms": net_ms,
         "net_loss": round(net_loss * 100),
         "target": target,
+        "normal_net": normal,
     }
     try:
         with _metrics_lock:
@@ -1619,8 +1833,9 @@ def record_latency(now_ts: float = None) -> dict:
             flags = m["flags"]
             down = net_loss >= 1.0
             if down and not flags.get("net_down"):
+                gw_text = f"{round(gw_loss * 100)}%" if gw_loss is not None else "不适用（未连接随身 WiFi）"
                 _event(m, "outage", "公网连接中断",
-                       f"延迟探测 {target} 丢包 100%（网关丢包 {round(gw_loss * 100)}%）", ts)
+                       f"延迟探测 {target} 丢包 100%（网关丢包 {gw_text}）", ts)
             elif not down and flags.get("net_down"):
                 _event(m, "recover", "公网连接恢复",
                        f"{target} 平均延迟 {net_ms if net_ms is not None else '—'} ms，丢包 {round(net_loss * 100)}%", ts)
@@ -1700,6 +1915,8 @@ def metrics_summary(limit_lat: int = 48, limit_events: int = 40) -> dict:
             "days": day_list,
         },
         "health": health_info(m.get("device") or {}),
+        "battery_history": (m.get("battery_history") or [])[-MAX_BATTERY_HISTORY:],
+        "storage": storage_usage(),
         "thresholds": {"battery_low": BATTERY_LOW, "temp_warn": TEMP_WARN, "temp_high": TEMP_HIGH},
     }
 
@@ -1721,6 +1938,13 @@ def report(verdict, now: datetime, ctx=None) -> int:
     from_carrier = ctx.get("from_carrier") or ""
     reason = ctx.get("reason") or ""
     dev = ctx.get("device")
+    normal_net = ctx.get("normal_net")
+    if normal_net is None:
+        try:
+            normal_net = not device_available(timeout=0.6, attempts=1)
+        except Exception:
+            normal_net = False
+    normal_net = bool(normal_net)
 
     if verdict is None:
         note = f" | action={outcome}" if outcome else ""
@@ -1731,6 +1955,7 @@ def report(verdict, now: datetime, ctx=None) -> int:
                 "cls": "unknown", "sources": "",
                 "action": outcome, "mode": mode,
                 "switched_from": from_carrier, "reason": reason, "device": dev,
+                "normal_net": normal_net,
             }
         )
         try:
@@ -1777,6 +2002,7 @@ def report(verdict, now: datetime, ctx=None) -> int:
                 "switched_from": from_carrier,
                 "reason": reason if outcome in ("failed", "pending") else "",
                 "device": dev,
+                "normal_net": normal_net,
             }
         )
         try:
@@ -1807,6 +2033,7 @@ def report(verdict, now: datetime, ctx=None) -> int:
             "switched_from": from_carrier,
             "reason": reason if outcome in ("failed", "pending") else "",
             "device": dev,
+            "normal_net": normal_net,
         }
     )
     try:
@@ -1829,22 +2056,28 @@ def run_check(auto_switch: bool = True):
     with _CYCLE_LOCK:
         now = datetime.now()
         spec = lock_target_spec()
+        normal_net = not device_available(timeout=0.8, attempts=1)
         results = collect()
         vpn = detect_vpn(results)
         if vpn:
             # VPN / 代理生效时出口 IP 与运营商无关：跳过判定与自动切换，避免误切/无效重拨
-            v = vpn_verdict(vpn, results)
-            dev = device_info(timeout=2.0, attempts=1)
-            report(v, now, ctx={"device": dev})
-            return {"verdict": v, "action": "vpn", "from_carrier": "", "device": dev}
+            v = dict(vpn_verdict(vpn, results))
+            v["normal_net"] = normal_net
+            dev = None if normal_net else device_info(timeout=2.0, attempts=1)
+            report(v, now, ctx={"device": dev, "normal_net": normal_net})
+            return {"verdict": v, "action": "vpn", "from_carrier": "", "device": dev, "normal_net": normal_net}
         verdict = decide(results)
+        if verdict is not None:
+            verdict = dict(verdict)
+            verdict["normal_net"] = normal_net
         dev = None
 
         if verdict is not None and verdict_matches_target(verdict, spec, dev):
-            report(verdict, now, ctx={"device": dev})
-            return {"verdict": verdict, "action": "ok", "from_carrier": "", "device": dev}
+            report(verdict, now, ctx={"device": dev, "normal_net": normal_net})
+            return {"verdict": verdict, "action": "ok", "from_carrier": "", "device": dev, "normal_net": normal_net}
 
-        if auto_switch and spec["enabled"]:
+        # 普通网络（未连接随身 WiFi）时无法切卡：仅检测并记录，绝不尝试自动矫正
+        if auto_switch and spec["enabled"] and not normal_net:
             if verdict is None:
                 # 公网查询失败：看设备是否已经在目标卡（例如开机被云端切到其它卡）
                 dev = device_info()
@@ -1855,12 +2088,13 @@ def run_check(auto_switch: bool = True):
             need_switch = False
 
         if not need_switch:
-            report(verdict, now, ctx={"device": dev})
+            report(verdict, now, ctx={"device": dev, "normal_net": normal_net})
             return {
                 "verdict": verdict,
                 "action": "ok" if verdict is not None else "unknown",
                 "from_carrier": "",
                 "device": dev,
+                "normal_net": normal_net,
             }
 
         from_carrier = verdict["carrier"] if verdict is not None else "未知网络"
@@ -1878,9 +2112,9 @@ def run_check(auto_switch: bool = True):
             report(
                 verdict, datetime.now(),
                 ctx={"outcome": "failed", "mode": "auto", "from_carrier": from_carrier,
-                     "reason": reason, "device": dev},
+                     "reason": reason, "device": dev, "normal_net": False},
             )
-            return {"verdict": verdict, "action": "failed", "from_carrier": from_carrier, "device": dev}
+            return {"verdict": verdict, "action": "failed", "from_carrier": from_carrier, "device": dev, "normal_net": False}
 
         final, dev2, _vpn2 = wait_target_recheck(spec)
         if dev2 is not None:
@@ -1893,17 +2127,17 @@ def run_check(auto_switch: bool = True):
             report(
                 final, done_at,
                 ctx={"outcome": "switched", "mode": "auto", "from_carrier": from_carrier,
-                     "reason": "", "device": dev},
+                     "reason": "", "device": dev, "normal_net": False},
             )
-            return {"verdict": final, "action": "switched", "from_carrier": from_carrier, "device": dev}
+            return {"verdict": final, "action": "switched", "from_carrier": from_carrier, "device": dev, "normal_net": False}
         report(
             final if final is not None else verdict, done_at,
             ctx={"outcome": "pending", "mode": "auto", "from_carrier": from_carrier,
-                 "reason": "", "device": dev},
+                 "reason": "", "device": dev, "normal_net": False},
         )
         return {
             "verdict": final if final is not None else verdict,
-            "action": "pending", "from_carrier": from_carrier, "device": dev,
+            "action": "pending", "from_carrier": from_carrier, "device": dev, "normal_net": False,
         }
 
 
@@ -1943,7 +2177,7 @@ def manual_switch(target: str = "mobile"):
             report(
                 v, datetime.now(),
                 ctx={"outcome": "failed", "mode": "manual", "from_carrier": "",
-                     "reason": reason, "device": None},
+                     "reason": reason, "device": None, "normal_net": True},
             )
             return {"ok": False, "already": False, "switched": False, "reason": reason,
                     "verdict": v, "device": None, "target": target, "label": label}
@@ -1963,7 +2197,7 @@ def manual_switch(target: str = "mobile"):
                         dev0 = d_new
             v = current_verdict()
             _update_manual_hold(target)
-            report(v, datetime.now(), ctx={"device": dev0})
+            report(v, datetime.now(), ctx={"device": dev0, "normal_net": False})
             return {"ok": True, "already": True, "switched": False, "reason": "",
                     "verdict": v, "device": dev0, "target": target, "label": label}
 
@@ -1977,7 +2211,8 @@ def manual_switch(target: str = "mobile"):
             report(
                 v, datetime.now(),
                 ctx={"outcome": "failed", "mode": "manual",
-                     "from_carrier": dev0.get("carrier") or "", "reason": reason, "device": dev0},
+                     "from_carrier": dev0.get("carrier") or "", "reason": reason, "device": dev0,
+                     "normal_net": False},
             )
             return {"ok": False, "already": False, "switched": False, "reason": reason,
                     "verdict": v, "device": dev0, "target": target, "label": label}
@@ -2001,7 +2236,7 @@ def manual_switch(target: str = "mobile"):
             report(
                 reported, datetime.now(),
                 ctx={"outcome": "switched", "mode": "manual",
-                     "from_carrier": dev0.get("carrier") or "", "device": dev},
+                     "from_carrier": dev0.get("carrier") or "", "device": dev, "normal_net": False},
             )
             return {"ok": True, "already": False, "switched": True, "reason": "",
                     "verdict": reported, "device": dev, "target": target, "label": label}
@@ -2025,7 +2260,8 @@ def manual_switch(target: str = "mobile"):
         report(
             v, datetime.now(),
             ctx={"outcome": "failed", "mode": "manual",
-                 "from_carrier": dev0.get("carrier") or "", "reason": reason, "device": dev},
+                 "from_carrier": dev0.get("carrier") or "", "reason": reason, "device": dev,
+                 "normal_net": False},
         )
         return {"ok": False, "already": False, "switched": False, "reason": reason,
                 "verdict": v, "device": dev, "target": target, "label": label}

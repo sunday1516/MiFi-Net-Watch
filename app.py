@@ -3,7 +3,7 @@
 """统一入口（单文件 exe 与源码共用）。
 
   MiFiNetWatch.exe              启动托盘程序（默认）
-  MiFiNetWatch.exe --panel      启动本地状态面板（托盘打开面板时自动调用，带 --managed）
+  MiFiNetWatch.exe --panel      启动独立状态窗口（托盘打开窗口时自动调用，带 --managed）
   MiFiNetWatch.exe --panel --managed
 源码运行（python app.py）等价于 python tray.py / python watch_ui.py。
 """

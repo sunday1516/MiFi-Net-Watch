@@ -8,12 +8,13 @@
 - “自动锁定运营商”开启时（首次默认关闭，之后沿用上次设置，默认目标中国移动）：出口偏离锁定目标时，
   通过设备本地 UDP 9090 控制接口自动切卡，等待重拨后复检；锁定目标可在右键菜单子菜单或状态面板
   自选（中国移动 / 中国电信 / 中国联通）
-- 托盘图标随出口运营商变化：移动/联通/电信对应 logo，其他运营商“非”，查询失败“?”，VPN 显示“V”
+- 托盘图标随出口运营商变化：移动/联通/电信对应 logo，其他运营商“非”，查询失败“?”，VPN 显示“V”，
+  电脑使用普通网络（未连接随身 WiFi）时显示蓝色“网”
 - 全程静默：不弹任何系统通知，只看托盘图标和悬停提示
 - 手动切换：移动 / 电信 / 联通三家一致，切换前二次确认；切到非锁定目标后自动锁定暂停，
   直到切回锁定目标或点“恢复自动锁定”；也可切换游戏模式、开机自启、创建开始菜单快捷方式
-- 每 60 秒轻量查询设备：记录实时速率/流量、电量/温度看护、重启/断连事件时间线
-- 左键单击图标或用托盘菜单打开本机状态面板（按需启动本地服务，打开浏览器）
+- 每 60 秒轻量查询设备：记录实时速率/流量、电量/温度历史采样与看护、重启/断连事件时间线
+- 左键单击图标或用托盘菜单打开独立状态窗口（watch_ui.py，本地桌面窗口，不启动网页服务）
 """
 from __future__ import annotations
 
@@ -243,6 +244,7 @@ ICON_SPEC = {
     "other": ((219, 39, 119), "非"),
     "unknown": ((100, 116, 139), "?"),
     "vpn": ((79, 70, 229), "V"),
+    "normal": ((2, 132, 199), "网"),   # 普通网络（电脑未连接随身 WiFi 设备）
 }
 
 # 三大运营商真实 logo（32x32 RGBA 原始像素，由 build_icons 脚本从官方标志图生成）
@@ -287,6 +289,26 @@ def icon_from_rgba(data: bytes, size: int = ICON_SIZE):
 
 
 def make_icon(cls: str):
+    """Rasterize tray status glyphs directly at the notification area's DPI."""
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+        rgb, glyph = ICON_SPEC.get(cls,ICON_SPEC["unknown"])
+        dpi = getattr(user32, "GetDpiForSystem", lambda:96)() or 96
+        size = max(16, round(dpi/6))
+        w = 5*size
+        img = Image.new("RGBA",(w,w))
+        pen = ImageDraw.Draw(img)
+        pen.ellipse((0,0,w-1,w-1),fill=rgb)
+        font = ImageFont.truetype("msyhbd.ttc",round(w*0.62))
+        l,t,r,b = pen.textbbox((0,0),glyph,font=font)
+        pen.text(((w-r-l)/2,(w-b-t)/2),glyph,font=font,fill="white")
+        r,g,b,a = img.resize((size,size),Image.Resampling.LANCZOS).convert("RGBa").split()
+        return icon_from_rgba(Image.merge("RGBA",(b,g,r,a)).tobytes(),size)
+    except (OSError,ValueError,ImportError):
+        return _gdi_icon(cls)
+
+
+def _gdi_icon(cls: str):
     """用 GDI 画一个 32x32 的圆形文字图标，返回 HICON（调用方负责 DestroyIcon）。"""
     (r, g, b), glyph = ICON_SPEC.get(cls, ICON_SPEC["unknown"])
     w = h = ICON_SIZE
@@ -478,7 +500,15 @@ def get_icon(cls: str):
         logo = LOGO_FILES.get(cls)
         if logo is not None and logo.exists():
             try:
-                icon = icon_from_rgba(logo.read_bytes())
+                from PIL import Image
+                # Windows DIBs store premultiplied BGRA. Resample once to the tray slot.
+                base = Image.frombytes("RGBA", (32, 32), logo.read_bytes())
+                dpi = getattr(user32,"GetDpiForSystem",lambda:96)() or 96
+                size = max(16,round(dpi/6))
+                small = base.resize((size,size),Image.Resampling.LANCZOS).convert("RGBa")
+                red,green,blue,alpha=small.split()
+                pixels = Image.merge("RGBA",(blue,green,red,alpha)).tobytes()
+                icon = icon_from_rgba(pixels,size)
             except Exception:
                 icon = None
         if icon is None:
@@ -502,17 +532,35 @@ def apply_tray_state(cls: str, tip: str):
 
 # ------------------------------------------------------------------ 业务动作
 
-def _icon_cls(verdict):
-    return verdict["cls"] if verdict else "unknown"
+def _icon_cls(verdict, normal: bool = False):
+    """选择托盘图标类别：普通网络（未连接随身 WiFi）显示蓝色「网」图标，VPN 仍显示「V」。"""
+    cls = (verdict or {}).get("cls") or "unknown"
+    if cls == "vpn":
+        return "vpn"
+    if normal:
+        return "normal" if cls != "unknown" or verdict is None else "unknown"
+    return cls
 
 
-def _tip_text(verdict, ts: str, settings=None, health_note: str = "") -> str:
+def _tip_text(verdict, ts: str, settings=None, health_note: str = "", normal: bool = False) -> str:
+    is_vpn = bool(verdict and (verdict.get("is_vpn") or verdict.get("cls") == "vpn"))
     if verdict is None and settings and not settings.get("lock_enabled") and not watch.STATE_FILE.exists():
-        base = "MiFi 网络：点击「立即检测」查看出口"
+        if normal:
+            base = "普通网络（未连接随身 WiFi）：点击「立即检测」查看出口"
+        else:
+            base = "MiFi 网络：点击「立即检测」查看出口"
     elif verdict is None:
-        base = f"MiFi 网络：查询失败（{ts[11:16]}）"
-    elif verdict.get("is_vpn") or verdict.get("cls") == "vpn":
-        base = f"MiFi 网络：VPN/代理出口 · 已跳过判定（{ts[11:16]} 检测）"
+        if normal:
+            base = f"普通网络（未连接随身 WiFi）：查询失败（{ts[11:16]}）"
+        else:
+            base = f"MiFi 网络：查询失败（{ts[11:16]}）"
+    elif is_vpn:
+        if normal:
+            base = f"普通网络（未连接随身 WiFi）｜VPN/代理出口 · 已跳过判定（{ts[11:16]} 检测）"
+        else:
+            base = f"MiFi 网络：VPN/代理出口 · 已跳过判定（{ts[11:16]} 检测）"
+    elif normal:
+        base = f"普通网络（未连接随身 WiFi）：{verdict.get('carrier') or '未知'}（{ts[11:16]} 检测）"
     else:
         base = f"MiFi 网络：{verdict.get('carrier') or '未知'}（{ts[11:16]} 检测）"
     if settings:
@@ -529,10 +577,12 @@ def _tip_text(verdict, ts: str, settings=None, health_note: str = "") -> str:
             base = tag + "｜" + base
         if not spec.get("enabled", False):
             base += "｜自动锁定已关闭"
-        elif verdict is not None and not verdict.get("is_vpn") and verdict.get("cls") != "vpn":
+        elif normal:
+            base += "｜未连接随身 WiFi，仅检测不切卡"
+        elif verdict is not None and not is_vpn and verdict.get("cls") != "vpn":
             if not watch.verdict_matches_target(verdict, spec):
                 base += f"｜偏离锁定目标：{spec['name']}"
-    if health_note:
+    if health_note and not normal:
         base += "｜" + health_note
     return base
 
@@ -546,6 +596,7 @@ def _saved_verdict_stub():
     status = st.get("status")
     if not status:
         return None
+    normal_net = st.get("normal_net") if "normal_net" in st else None
     cls = st.get("cls") or ""
     if not cls:
         # 兼容旧版 state.json
@@ -563,6 +614,7 @@ def _saved_verdict_stub():
             "ip": st.get("ip") or "",
             "desc": st.get("desc") or "",
             "vpn": st.get("vpn") or {},
+            "normal_net": normal_net,
         }
     return {
         "cls": cls,
@@ -570,6 +622,7 @@ def _saved_verdict_stub():
         "carrier": st.get("carrier") or watch.CARRIER_NAMES.get(cls, "未知"),
         "ip": st.get("ip") or "",
         "desc": st.get("desc") or "",
+        "normal_net": normal_net,
     }
 
 
@@ -643,8 +696,6 @@ def device_probe():
     global last_dev_trigger
     settings = watch.load_settings()
     spec = watch.lock_target_spec(settings)
-    if not spec.get("enabled", False):
-        return
     try:
         d = watch.device_info(timeout=1.2, attempts=1)
     except Exception:
@@ -653,6 +704,8 @@ def device_probe():
         watch.record_device(d)
     except Exception:
         pass
+    if not spec.get("enabled", False):
+        return
     if d is None or settings.get("manual_target") or watch.game_mode_active(settings):
         return
     if watch.device_on_target(d, spec):
@@ -664,20 +717,34 @@ def device_probe():
     do_check()
 
 
+def _resolve_normal(verdict) -> bool:
+    """当前是否为普通网络（未连接随身 WiFi 设备）；优先用检测结果里的标记，缺失时探测设备。"""
+    if isinstance(verdict, dict) and "normal_net" in verdict and verdict.get("normal_net") is not None:
+        return bool(verdict.get("normal_net"))
+    try:
+        return not watch.device_available(timeout=0.8, attempts=1)
+    except Exception:
+        return False
+
+
 def _apply_result(verdict):
     global last_verdict
+    normal = _resolve_normal(verdict)
     if verdict is not None:
+        if "normal_net" not in verdict or verdict.get("normal_net") is None:
+            verdict = dict(verdict)
+            verdict["normal_net"] = normal
         last_verdict = verdict
     settings = watch.load_settings()
     now = datetime.now()
     ts = now.strftime("%Y-%m-%d %H:%M:%S")
-    cls = _icon_cls(verdict)
+    cls = _icon_cls(verdict, normal)
     try:
         snap = watch.load_metrics().get("device") or {}
-        health_note = watch.health_brief(snap)
+        health_note = "" if normal else watch.health_brief(snap)
     except Exception:
         health_note = ""
-    tip = _tip_text(verdict, ts, settings, health_note)
+    tip = _tip_text(verdict, ts, settings, health_note, normal)
     with state_lock:
         last_result["cls"] = cls
         last_result["tip"] = tip
@@ -889,6 +956,9 @@ def worker(events):
                     do_check()
                 else:
                     device_probe()
+            else:
+                # 未开启自动锁定时也每分钟采样一次设备遥测（电量/温度历史、流量、重启事件）
+                device_probe()
         elif r == 0xFFFFFFFF:  # WAIT_FAILED
             time.sleep(60)
             if watch.load_settings().get("lock_enabled", False):
@@ -1055,6 +1125,10 @@ def main() -> int:
         print("icons written to", out)
         return 0
 
+    try:
+        user32.SetProcessDPIAware()
+    except AttributeError:
+        pass
     # 单实例
     mutex = kernel32.CreateMutexW(None, False, MUTEX_NAME)
     if mutex and ctypes.get_last_error() == 183:

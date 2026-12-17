@@ -21,3 +21,4 @@ dist/
 build/
 *.spec
 *.zip
+ui_prefs.json
