@@ -1,0 +1,23 @@
+# 运行时数据（包含本机公网 IP、日志、流量统计等，请勿提交到仓库）
+settings.json
+settings.lock
+settings.json.tmp
+state.json
+metrics.json
+watch.log
+ui-error.log
+logs/
+icons-preview/
+mifi-log-*.csv
+mifi-events.csv
+
+# Python
+__pycache__/
+*.py[cod]
+
+# 打包产物（exe 通过 GitHub Release 附件分发，不直接进仓库）
+MiFiNetWatch.exe
+dist/
+build/
+*.spec
+*.zip
