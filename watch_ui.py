@@ -412,12 +412,17 @@ def build_state() -> dict:
         tele = {}
     if dev is not None and not normal_net:
         tele["health"] = watch.health_info(dev)
+    try:
+        net = watch.net_live_sample()
+    except Exception:
+        net = None
     active = alive and lock_enabled
     return {
         "state": st,
         "device": dev,
         "device_live": dev_live,
         "sample_time": _dev_cache["t"],
+        "net": net,
         "normal_net": normal_net,
         "history": load_history(40),
         "watcher_alive": alive,
@@ -858,6 +863,7 @@ class Card(tk.Canvas):
     def __init__(self, master, outer=BG, fill=CARD, border=BORDER, radius=16, pad=8, shadow=False):
         super().__init__(master, bg=outer, highlightthickness=0, bd=0, height=4)
         self._fill, self._border, self._radius, self._pad, self._shadow = fill, border, radius, pad, shadow
+        self._height_sync = None   # 可选 callable(card) -> 目标高度，用于让同一行的多张卡片等高
         self.body = tk.Frame(self, bg=fill)
         self._win = self.create_window(pad, pad, window=self.body, anchor="nw")
         self.bind("<Configure>", self._redraw)
@@ -866,7 +872,10 @@ class Card(tk.Canvas):
 
     def _on_body(self, _e=None):
         try:
-            want = self.body.winfo_reqheight() + 2 * sp(self._pad)
+            if self._height_sync is not None:
+                want = int(self._height_sync(self))
+            else:
+                want = self.body.winfo_reqheight() + 2 * sp(self._pad)
             if abs(int(float(self.cget("height"))) - want) >= 1:
                 self.configure(height=want)
         except Exception:
@@ -2029,7 +2038,7 @@ class PanelApp:
         dev_fields = [
             "设备当前选用卡片", "设备侧运营商", "信号强度",
             "网络 / 频段", "WiFi 名称", "电池 / 温度",
-            "今日流量", "当前 ICCID", "设备运行时长",
+            "本机今日流量", "当前 ICCID", "设备运行时长",
         ]
         for idx, key in enumerate(dev_fields):
             cell = Card(dmeta, outer=CARD, fill=SUB_BG, border=SUB_BORDER, radius=12, pad=6)
@@ -2164,14 +2173,14 @@ class PanelApp:
         tstats.pack(fill="x", padx=16, pady=(0, 4))
         for i in range(2):
             tstats.grid_columnconfigure(i, weight=1, uniform="tstat")
-        self.sp_down = self._make_stat(tstats, 0, "当前下行", sub="设备采样")
-        self.sp_up = self._make_stat(tstats, 1, "当前上行", sub="设备采样")
-        self.today_rx = self._make_stat(tstats, 2, "今日下行", sub="今日累计（设备计数）")
-        self.today_tx = self._make_stat(tstats, 3, "今日上行", sub="今日累计（设备计数）")
-        self.dev_total = self._label(tb, "设备累计：—", size=9, fg=FAINT, bg=CARD)
+        self.sp_down = self._make_stat(tstats, 0, "当前下行", sub="本机网卡实时")
+        self.sp_up = self._make_stat(tstats, 1, "当前上行", sub="本机网卡实时")
+        self.today_rx = self._make_stat(tstats, 2, "今日下行", sub="本机今日累计")
+        self.today_tx = self._make_stat(tstats, 3, "今日上行", sub="本机今日累计")
+        self.dev_total = self._label(tb, "设备自报累计：—", size=9, fg=FAINT, bg=CARD, wraplength=470)
         self.dev_total.pack(anchor="w", padx=22, pady=(8, 0))
         self.sp_canvas = tk.Canvas(tb, height=106, bg=CARD, highlightthickness=0)
-        self.sp_canvas.pack(fill="x", padx=14, pady=(4, 0))
+        self.sp_canvas.pack(fill="both", expand=True, padx=14, pady=(4, 0))
         self.sp_canvas.bind("<Configure>", lambda _e: self._draw_speed())
         speed_key = tk.Frame(tb,bg=CARD)
         speed_key.pack(fill="x",padx=16,pady=(3,4))
@@ -2181,7 +2190,7 @@ class PanelApp:
         self.days_lbl.pack(anchor="w", padx=22, pady=(0, 12))
 
         hl = self._card(grid)
-        hl.grid(row=0, column=1, sticky="new", padx=(7, 0))
+        hl.grid(row=0, column=1, sticky="nsew", padx=(7, 0))
         hb2 = hl.body
         hhead = tk.Frame(hb2, bg=CARD)
         hhead.pack(fill="x", padx=16, pady=(10, 4))
@@ -2202,12 +2211,20 @@ class PanelApp:
         self.bh_summary = self._label(legend,"",size=9,fg=FAINT)
         self.bh_summary.pack(side="right")
         self.bh_canvas = tk.Canvas(hb2,height=174,bg=CARD,highlightthickness=0)
-        self.bh_canvas.pack(fill="x",padx=14,pady=(5,2))
+        self.bh_canvas.pack(fill="both",expand=True,padx=14,pady=(5,2))
         self.bh_canvas.bind("<Configure>",lambda e:self._draw_battery())
         self.health_msg = self._label(hb2, "—", size=10, fg=MUTED, bg=CARD, wraplength=470)
         self.health_msg.pack(anchor="w", padx=22, pady=(10, 2))
         self._label(hb2, "看护阈值：电量 ≤20%（未充电）提醒、温度 ≥45℃ 偏热、≥48℃ 警戒", size=9, fg=FAINT,
                     bg=CARD, wraplength=470).pack(anchor="w", padx=22, pady=(0, 12))
+
+        # 同一行的两张卡片保持等高：以内容更高的那张为准，多出的高度由图表画布吸收
+        def _sync_card_pair(_card=None):
+            return max(tr.body.winfo_reqheight(), hl.body.winfo_reqheight()) + 2 * sp(tr._pad)
+
+        for _c in (tr, hl):
+            _c._height_sync = _sync_card_pair
+            _c._on_body()
 
     def _make_stat(self, parent, idx, title, sub="—", cols=2):
         tk = self.tk
@@ -3090,7 +3107,7 @@ class PanelApp:
             self.dev_title.configure(text="未连接随身 WiFi 设备（当前为普通网络）")
             self.dev_badge.configure(text="普通网络", bg=ST["info"][0], fg=ST["info"][1])
             for k in self.dev_vals:
-                self.dev_vals[k].configure(text="不适用" if k=="今日流量" else "—")
+                self.dev_vals[k].configure(text="不适用" if k=="本机今日流量" else "—")
             self._iccid_full = ""
             self._clients_full = ""
             self.dev_clients.configure(text="当前为普通网络，未连接随身 WiFi 设备，无设备连接信息")
@@ -3120,7 +3137,7 @@ class PanelApp:
             self.dev_vals["电池 / 温度"].configure(text=" · ".join(pows) or "—")
             self._update_live_speed(d, live, normal)
             traffic = tel.get("traffic") or {}
-            self.dev_vals["今日流量"].configure(text=fmt_bytes((traffic.get("rx_bytes") or 0)+(traffic.get("tx_bytes") or 0)) if traffic else "—")
+            self.dev_vals["本机今日流量"].configure(text=fmt_bytes((traffic.get("rx_bytes") or 0)+(traffic.get("tx_bytes") or 0)) if traffic else "—")
             self._iccid_full = str(dev.get("iccid") or "")
             self._render_iccid()
             self.dev_vals["设备运行时长"].configure(text=fmt_duration(dev.get("uptime")) if dev.get("uptime") is not None else "—")
@@ -3165,23 +3182,24 @@ class PanelApp:
             self.render_timeline(tel)
             self.render_history(d.get("history") or [])
 
-    def _update_live_speed(self, d, live, normal):
-        dev = d.get("device")
-        now_t = d.get("sample_time") or d.get("_recv_ts") or time.time()
-        if live and dev and dev.get("data_up") is not None and dev.get("data_down") is not None and not normal:
+    def _update_live_speed(self, d, live=None, normal=None):
+        """实时速率取自本机默认出口网卡的累计字节（GetIfTable2），不依赖随身 WiFi 设备。"""
+        net = d.get("net") if isinstance(d, dict) else None
+        if net and net.get("in") is not None and net.get("out") is not None:
+            now_t = float(net.get("t") or 0.0)
             p = self._prev_live
-            if p and p["t"] == now_t:
+            if p and p.get("t") == now_t:
                 return
             self._live_speed = {"up": 0.0, "down": 0.0}
             self._has_rate = False
-            if p and p.get("up") is not None:
+            if p and p.get("idx") == net.get("idx") and p.get("in") is not None:
                 dt = now_t - p["t"]
-                du = dev["data_up"] - p["up"]
-                dd = dev["data_down"] - p["down"]
-                if dt >= 0.5 and du >= 0 and dd >= 0:
+                du = net["out"] - p["out"]
+                dd = net["in"] - p["in"]
+                if dt >= 0.3 and du >= 0 and dd >= 0:
                     self._live_speed = {"up": du / dt, "down": dd / dt}
                     self._has_rate = True
-            self._prev_live = {"t": now_t, "up": dev["data_up"], "down": dev["data_down"]}
+            self._prev_live = {"t": now_t, "idx": net.get("idx"), "in": net["in"], "out": net["out"]}
         else:
             self._prev_live = None
             self._has_rate = False
@@ -3342,28 +3360,30 @@ class PanelApp:
 
     def render_traffic(self, tel, dev, live, normal):
         tr = tel.get("traffic") or {}
-        live_eff = bool(live and not normal)
-        speed = self._live_speed if live_eff else {"up": 0.0, "down": 0.0}
-        self.sp_down[0].configure(text=(fmt_bytes(speed["down"]) + "/s") if live_eff and getattr(self,"_has_rate",False) else "—")
-        self.sp_up[0].configure(text=(fmt_bytes(speed["up"]) + "/s") if live_eff and getattr(self,"_has_rate",False) else "—")
-        self.speed_src.configure(text="实时采样" if live_eff else ("普通网络 · 未连接设备" if normal else "设备不可达"))
+        has_rate = bool(getattr(self, "_has_rate", False))
+        speed = self._live_speed
+        self.sp_down[0].configure(text=(fmt_bytes(speed["down"]) + "/s") if has_rate else "—")
+        self.sp_up[0].configure(text=(fmt_bytes(speed["up"]) + "/s") if has_rate else "—")
+        alias = str(tr.get("alias") or "")
+        self.speed_src.configure(text=("本机网卡 " + alias + " · 实时采样") if alias else "本机网卡 · 实时采样")
         self.today_rx[0].configure(text=fmt_bytes(tr.get("rx_bytes") or 0))
         self.today_tx[0].configure(text=fmt_bytes(tr.get("tx_bytes") or 0))
-        today_sub = "今日累计（设备计数）" if live_eff else ("未连接设备" if normal else "上次设备记录")
+        today_sub = "本机今日累计（程序运行期间）"
         self.today_rx[1].configure(text=today_sub)
         self.today_tx[1].configure(text=today_sub)
-        if normal:
-            self.dev_total.configure(text="设备累计：—（未连接随身 WiFi 设备）")
-        elif dev and dev.get("data_up") is not None:
-            self.dev_total.configure(text=f"设备累计计数器：上行 {fmt_bytes(dev.get('data_up'))} · 下行 {fmt_bytes(dev.get('data_down'))}")
+        if dev and dev.get("data_up") is not None and not normal:
+            self.dev_total.configure(
+                text=f"设备自报累计（固件计数器，仅供参考）：上行 {fmt_bytes(dev.get('data_up'))} · 下行 {fmt_bytes(dev.get('data_down'))}")
+        elif normal:
+            self.dev_total.configure(text="设备自报累计：—（未连接随身 WiFi 设备）")
         else:
-            self.dev_total.configure(text="设备累计：—")
+            self.dev_total.configure(text="设备自报累计：—")
         days = (tr.get("days") or [])[-7:][::-1]
         self.days_lbl.configure(text="  ·  ".join(
             f"{str(x.get('date') or '')[5:]} ↑{fmt_bytes(x.get('tx'))} ↓{fmt_bytes(x.get('rx'))}" for x in days
         ) if days else "")
         self._sp_data = (tr.get("samples") or [])[-40:]
-        self._sp_normal = normal
+        self._sp_normal = False
         self._draw_speed()
 
     def _draw_speed(self):
@@ -3385,7 +3405,7 @@ class PanelApp:
             return
         sp = self._sp_data
         if len(sp) < 2:
-            c.create_text(W / 2, H / 2, text="未连接随身 WiFi 设备，暂无速率采样" if self._sp_normal else "采样积累中：每分钟记录一次设备速率",
+            c.create_text(W / 2, H / 2, text="采样积累中：每分钟记录一次本机网速",
                           fill=FAINT, font=(self.family, 9))
             return
         mx = 1.0

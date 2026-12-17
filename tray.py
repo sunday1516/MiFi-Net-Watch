@@ -8,7 +8,7 @@
 - “自动锁定运营商”开启时（首次默认关闭，之后沿用上次设置，默认目标中国移动）：出口偏离锁定目标时，
   通过设备本地 UDP 9090 控制接口自动切卡，等待重拨后复检；锁定目标可在右键菜单子菜单或状态面板
   自选（中国移动 / 中国电信 / 中国联通）
-- 托盘图标随出口运营商变化：移动/联通/电信对应 logo，其他运营商“非”，查询失败“?”，VPN 显示“V”，
+- 托盘图标随出口运营商变化：移动/联通/电信/广电对应官方 logo，启动中/查询失败为转圈动图，VPN 为纸飞机，
   电脑使用普通网络（未连接随身 WiFi）时显示蓝色“网”
 - 全程静默：不弹任何系统通知，只看托盘图标和悬停提示
 - 手动切换：移动 / 电信 / 联通三家一致，切换前二次确认；切到非锁定目标后自动锁定暂停，
@@ -237,19 +237,35 @@ def _tooltip(text: str) -> str:
 # ------------------------------------------------------------------ 托盘图标绘制
 
 ICON_SIZE = 32
+# 圆底单字/图标的兜底规格：mobile/unicom/telecom/other 已改用官方 logo（icons/*.rgba），
+# vpn 与 unknown 为矢量重绘；这里的条目只在 PIL 不可用或 logo 文件缺失时作兜底。
 ICON_SPEC = {
     "mobile": ((22, 163, 74), "移"),
     "unicom": ((220, 38, 38), "联"),
     "telecom": ((234, 88, 12), "电"),
-    "other": ((219, 39, 119), "非"),
+    "other": ((219, 39, 119), "非"),   # 中国广电等非三大运营商：兜底用，正常显示 icons/other.rgba
     "unknown": ((100, 116, 139), "?"),
     "vpn": ((79, 70, 229), "V"),
-    "normal": ((2, 132, 199), "网"),   # 普通网络（电脑未连接随身 WiFi 设备）
+    "normal": ((2, 132, 199), "网"),   # 旧版「普通网络」图标：现在普通网络也按出口运营商显示 logo，仅作兜底
 }
 
-# 三大运营商真实 logo（32x32 RGBA 原始像素，由 build_icons 脚本从官方标志图生成）
+# 四大运营商真实 logo（32x32 RGBA 原始像素）：移动 / 联通 / 电信 / 广电（other）
 LOGO_DIR = watch.RESOURCE_DIR / "icons"
-LOGO_FILES = {c: LOGO_DIR / f"{c}.rgba" for c in ("mobile", "unicom", "telecom")}
+LOGO_FILES = {c: LOGO_DIR / f"{c}.rgba" for c in ("mobile", "unicom", "telecom", "other")}
+
+# VPN 图标：透明底 + 纸飞机（矢量几何重绘：深蓝描边、白色机翼、蓝色中折）
+VPN_PLANE_OUTLINE = (15, 23, 36)
+VPN_PLANE_FOLD = (45, 152, 213)
+# 纸飞机顶点（按参考图形状归一化到 256 母版；A 左翼尖 / N 机头 / E 下翼尖 / P 折线交点 / C 尾部小尖 / B 机翼折角）
+_VPN_PLANE_PTS = {
+    "A": (19.5, 78.4), "N": (235.0, 49.0), "E": (146.6, 213.3),
+    "P": (98.6, 151.3), "C": (50.5, 177.6), "B": (70.7, 128.0),
+}
+_VPN_PLANE_EDGES = (("A", "N"), ("N", "E"), ("E", "P"), ("P", "C"), ("C", "B"), ("B", "A"), ("B", "N"), ("N", "P"))
+VPN_PLANE_STROKE = 12.0   # 描边粗细（256 母版坐标）
+# 「未知 / 启动中」转圈动图参数
+SPINNER_FRAMES = 12
+SPINNER_STEP_MS = 75
 
 
 def icon_from_rgba(data: bytes, size: int = ICON_SIZE):
@@ -288,23 +304,123 @@ def icon_from_rgba(data: bytes, size: int = ICON_SIZE):
     return hicon
 
 
+def _master_glyph(cls: str, S: int = 256):
+    """兜底圆底单字图标母版（256×256 RGBA）。"""
+    from PIL import Image, ImageDraw, ImageFont
+    rgb, glyph = ICON_SPEC.get(cls, ICON_SPEC["unknown"])
+    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    pen = ImageDraw.Draw(img)
+    pen.ellipse((0, 0, S - 1, S - 1), fill=rgb + (255,))
+    font = ImageFont.truetype("msyhbd.ttc", round(S * 0.62))
+    l, t, r, b = pen.textbbox((0, 0), glyph, font=font)
+    pen.text(((S - r - l) / 2, (S - b - t) / 2), glyph, font=font, fill="white")
+    return img
+
+
+def _master_vpn(S: int = 256):
+    """VPN 图标母版：透明底 + 纸飞机（矢量几何重绘：白色上/下机翼 + 蓝色中折 + 深色圆头描边）。"""
+    from PIL import Image, ImageDraw
+    n = S * 4                      # 4 倍超采样后按预乘 alpha 缩回，边缘平滑
+    k = n / 256.0
+    pts = {name: (x * k, y * k) for name, (x, y) in _VPN_PLANE_PTS.items()}
+    img = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    white = (255, 255, 255, 255)
+    # 面：左上机翼、右下机翼为白色，中间折叠为蓝色
+    d.polygon([pts["A"], pts["N"], pts["B"]], fill=white)
+    d.polygon([pts["N"], pts["E"], pts["P"]], fill=white)
+    d.polygon([pts["B"], pts["N"], pts["P"], pts["C"]], fill=VPN_PLANE_FOLD + (255,))
+    # 线：外轮廓 + 机翼折线，圆头圆角
+    w = max(1, int(round(VPN_PLANE_STROKE * k)))
+    r = w / 2.0
+    col = VPN_PLANE_OUTLINE + (255,)
+    for a, b in _VPN_PLANE_EDGES:
+        p, q = pts[a], pts[b]
+        d.line((p[0], p[1], q[0], q[1]), fill=col, width=w)
+        for (x, y) in (p, q):
+            d.ellipse((x - r, y - r, x + r, y + r), fill=col)
+    return img.convert("RGBa").resize((S, S), Image.Resampling.LANCZOS).convert("RGBA")
+
+
+def _lerp_rgb(c1, c2, t):
+    return tuple(int(round(c1[i] + (c2[i] - c1[i]) * t)) for i in range(3))
+
+
+def _master_spinner(S: int = 192, angle_deg: float = 0.0):
+    """「未知 / 启动中」转圈动图母版：浅蓝→淡紫渐变圆环轨道 + 亮蓝圆头弧段（解析矢量 + 抗锯齿）。"""
+    import math
+    from PIL import Image
+    R_OUT, THICK = 0.898, 0.340          # 归一化半径（1.0 = 画布半幅）
+    R_IN = R_OUT - THICK
+    R_MID = (R_OUT + R_IN) / 2.0
+    HALF = THICK / 2.0
+    SPAN = 78.0
+    PX = 2.0 / S
+    C_TA, C_TB = (198, 232, 255), (204, 211, 255)
+    C_AA, C_AB = (92, 144, 255), (44, 98, 255)
+    a_start = angle_deg + 45.0 - SPAN / 2.0
+    buf = bytearray(S * S * 4)
+    for j in range(S):
+        dy = (j + 0.5) * 2.0 / S - 1.0
+        for i in range(S):
+            dx = (i + 0.5) * 2.0 / S - 1.0
+            r = math.hypot(dx, dy)
+            if r > R_OUT + PX or r < R_IN - PX:
+                continue
+            cov_t = min(1.0, max(0.0, (R_OUT - r) / PX + 0.5)) * min(1.0, max(0.0, (r - R_IN) / PX + 0.5))
+            if cov_t <= 0.0:
+                continue
+            ang = math.degrees(math.atan2(dx, -dy))     # 0 = 正上，顺时针
+            tr = _lerp_rgb(C_TA, C_TB, 0.5 - 0.5 * math.cos(math.radians(ang - 45.0)))
+            d = (ang - a_start) % 360.0
+            if d <= SPAN:
+                dist = abs(r - R_MID)
+                t = d / SPAN
+            else:
+                if (360.0 - d) <= (d - SPAN):           # 靠近起始圆头
+                    aa, t = a_start, 0.0
+                else:                                   # 靠近结束圆头
+                    aa, t = a_start + SPAN, 1.0
+                qa = math.radians(aa - 90.0)
+                dist = math.hypot(dx - R_MID * math.cos(qa), dy - R_MID * math.sin(qa))
+            cov_a = min(1.0, max(0.0, (HALF - dist) / PX + 0.5))
+            if cov_a > 0.0:
+                ac = _lerp_rgb(C_AA, C_AB, t)
+                a_out = cov_a + cov_t * (1.0 - cov_a)
+                rgb = [int(round((ac[k] * cov_a + tr[k] * cov_t * (1.0 - cov_a)) / a_out)) for k in range(3)]
+                alpha = a_out
+            else:
+                rgb, alpha = list(tr), cov_t
+            o = (j * S + i) * 4
+            buf[o], buf[o + 1], buf[o + 2], buf[o + 3] = rgb[0], rgb[1], rgb[2], int(round(alpha * 255))
+    return Image.frombytes("RGBA", (S, S), bytes(buf))
+
+
+def _icon_master(cls: str, S: int = 256, spin_deg: float = 0.0):
+    if cls == "vpn":
+        return _master_vpn(S)
+    if cls == "unknown":
+        return _master_spinner(max(96, S), spin_deg)
+    return _master_glyph(cls, S)
+
+
+def _rgba_to_hicon(master, size):
+    """把母版按任务栏 DPI 尺寸缩放并转成 HICON（预乘 alpha 后交给 icon_from_rgba）。"""
+    from PIL import Image
+    r, g, b, a = master.resize((size, size), Image.Resampling.LANCZOS).convert("RGBa").split()
+    return icon_from_rgba(Image.merge("RGBA", (b, g, r, a)).tobytes(), size)
+
+
+def _tray_icon_size() -> int:
+    dpi = getattr(user32, "GetDpiForSystem", lambda: 96)() or 96
+    return max(16, round(dpi / 6))
+
+
 def make_icon(cls: str):
-    """Rasterize tray status glyphs directly at the notification area's DPI."""
+    """Rasterize tray status icons directly at the notification area's DPI."""
     try:
-        from PIL import Image, ImageDraw, ImageFont
-        rgb, glyph = ICON_SPEC.get(cls,ICON_SPEC["unknown"])
-        dpi = getattr(user32, "GetDpiForSystem", lambda:96)() or 96
-        size = max(16, round(dpi/6))
-        w = 5*size
-        img = Image.new("RGBA",(w,w))
-        pen = ImageDraw.Draw(img)
-        pen.ellipse((0,0,w-1,w-1),fill=rgb)
-        font = ImageFont.truetype("msyhbd.ttc",round(w*0.62))
-        l,t,r,b = pen.textbbox((0,0),glyph,font=font)
-        pen.text(((w-r-l)/2,(w-b-t)/2),glyph,font=font,fill="white")
-        r,g,b,a = img.resize((size,size),Image.Resampling.LANCZOS).convert("RGBa").split()
-        return icon_from_rgba(Image.merge("RGBA",(b,g,r,a)).tobytes(),size)
-    except (OSError,ValueError,ImportError):
+        return _rgba_to_hicon(_icon_master(cls, 256), _tray_icon_size())
+    except (OSError, ValueError, ImportError):
         return _gdi_icon(cls)
 
 
@@ -379,8 +495,22 @@ def _gdi_icon(cls: str):
     return hicon
 
 
+def preview_icon(cls: str, size: int = 32):
+    """预览图（与托盘同一来源）：优先官方 logo，其次矢量/兜底母版，供 --dump-icons 与调试用。"""
+    from PIL import Image
+    logo = LOGO_FILES.get(cls)
+    if logo is not None and logo.exists():
+        return Image.frombytes("RGBA", (32, 32), logo.read_bytes()).resize((size, size), Image.Resampling.LANCZOS)
+    return _icon_master(cls, 256).resize((size, size), Image.Resampling.LANCZOS)
+
+
 def write_png(path, cls: str):
-    """调试用：把图标画到 PNG 便于人工检查。"""
+    """调试用：把图标画到 PNG 便于人工检查（与托盘渲染保持一致）。"""
+    try:
+        preview_icon(cls, 32).save(path)
+        return
+    except Exception:
+        pass
     (r, g, b), glyph = ICON_SPEC.get(cls, ICON_SPEC["unknown"])
     w = h = ICON_SIZE
     # 先画图标到一个位图里读回像素
@@ -520,10 +650,55 @@ def get_icon(cls: str):
     return icon_handles[cls]
 
 
+_spinner_cache = {"size": 0, "frames": []}
+_spinner = {"active": False, "tip": "", "idx": 0}
+
+
+def _get_spinner_frames():
+    """按任务栏 DPI 预渲染转圈动图的 12 帧 HICON（惰性生成，首次进入未知/启动状态时约 0.3s）。"""
+    try:
+        size = _tray_icon_size()
+        if _spinner_cache["frames"] and _spinner_cache["size"] == size:
+            return _spinner_cache["frames"]
+        frames = []
+        for i in range(SPINNER_FRAMES):
+            master = _master_spinner(192, i * 360.0 / SPINNER_FRAMES)
+            frames.append(_rgba_to_hicon(master, size))
+        _spinner_cache["size"] = size
+        _spinner_cache["frames"] = frames
+        return frames
+    except Exception:
+        return []
+
+
+def spinner_worker():
+    """「未知 / 启动中」托盘图标转圈动画：仅在 cls == unknown 时按帧刷新托盘图标。"""
+    while True:
+        active = False
+        try:
+            idx = 0
+            with state_lock:
+                active = bool(_spinner["active"])
+                if active:
+                    _spinner["idx"] = (int(_spinner["idx"]) + 1) % SPINNER_FRAMES
+                    idx = _spinner["idx"]
+            if active and tray_added:
+                frames = _get_spinner_frames()
+                if frames:
+                    tray_modify(icon=frames[idx % len(frames)])
+        except Exception:
+            pass
+        time.sleep(SPINNER_STEP_MS / 1000.0 if active else 0.15)
+
+
 def apply_tray_state(cls: str, tip: str):
     global current_icon
     icon = get_icon(cls)
     current_icon = icon
+    with state_lock:
+        _spinner["active"] = (cls == "unknown")
+        _spinner["tip"] = tip
+        _spinner["idx"] = 0
     if tray_added:
         tray_modify(icon=icon, tip=tip)
     else:
@@ -533,12 +708,15 @@ def apply_tray_state(cls: str, tip: str):
 # ------------------------------------------------------------------ 业务动作
 
 def _icon_cls(verdict, normal: bool = False):
-    """选择托盘图标类别：普通网络（未连接随身 WiFi）显示蓝色「网」图标，VPN 仍显示「V」。"""
+    """选择托盘图标类别。
+
+    - 移动 / 联通 / 电信 / 广电（other）：一律显示对应运营商官方 logo，普通网络（路由器/宽带/热点）同样按出口运营商显示；
+    - VPN / 代理出口：纸飞机图标（透明底、白色机翼、蓝色中折）；
+    - 启动中或出口查询失败：unknown（转圈动画）。
+    """
     cls = (verdict or {}).get("cls") or "unknown"
-    if cls == "vpn":
-        return "vpn"
-    if normal:
-        return "normal" if cls != "unknown" or verdict is None else "unknown"
+    if cls not in ICON_SPEC:
+        cls = "unknown"
     return cls
 
 
@@ -650,9 +828,13 @@ def do_check():
             watch.report(verdict, datetime.now())
         except Exception:
             pass
-    # 遥测：延迟/丢包 + 设备侧状态（流量、健康、事件）
+    # 遥测：延迟/丢包 + 本机网卡流量 + 设备侧状态（健康、事件）
     try:
         watch.record_latency()
+    except Exception:
+        pass
+    try:
+        watch.record_net_traffic()
     except Exception:
         pass
     try:
@@ -680,6 +862,10 @@ def do_switch(target: str = "mobile"):
         except Exception:
             verdict = None
     try:
+        watch.record_net_traffic()
+    except Exception:
+        pass
+    try:
         watch.record_device(watch.device_info(timeout=1.5, attempts=1))
     except Exception:
         pass
@@ -688,7 +874,7 @@ def do_switch(target: str = "mobile"):
 
 
 def device_probe():
-    """每 60 秒轻量探针：采样设备遥测（速率/流量/电量/温度/重启事件）。
+    """每 60 秒轻量探针：采样本机网卡流量（速率/今日累计）与设备遥测（电量/温度/重启事件）。
 
     自动锁定开启时，如发现设备不在目标卡且未手动暂停，立即安排一次完整检测/矫正；
     5 分钟内不重复触发，避免出口未跟上时刷屏。
@@ -696,6 +882,10 @@ def device_probe():
     global last_dev_trigger
     settings = watch.load_settings()
     spec = watch.lock_target_spec(settings)
+    try:
+        watch.record_net_traffic()
+    except Exception:
+        pass
     try:
         d = watch.device_info(timeout=1.2, attempts=1)
     except Exception:
@@ -957,7 +1147,7 @@ def worker(events):
                 else:
                     device_probe()
             else:
-                # 未开启自动锁定时也每分钟采样一次设备遥测（电量/温度历史、流量、重启事件）
+                # 未开启自动锁定时也每分钟采样一次本机流量与设备遥测（电量/温度历史、重启事件）
                 device_probe()
         elif r == 0xFFFFFFFF:  # WAIT_FAILED
             time.sleep(60)
@@ -1075,6 +1265,8 @@ def quit_app():
     """
     global tray_added
     try:
+        with state_lock:
+            _spinner["active"] = False
         if tray_added:
             n = _nid(0)
             shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(n))
@@ -1164,7 +1356,12 @@ def main() -> int:
 
     icon = get_icon("unknown")
     tray_add(icon, "MiFi 网络：正在启动…")
+    with state_lock:
+        _spinner["active"] = True
+        _spinner["tip"] = "MiFi 网络：正在启动…"
+        _spinner["idx"] = 0
 
+    threading.Thread(target=spinner_worker, daemon=True, name="mifi-spinner").start()
     threading.Thread(target=worker, args=(events,), daemon=True, name="mifi-worker").start()
     threading.Thread(target=game_watcher, daemon=True, name="mifi-game").start()
 

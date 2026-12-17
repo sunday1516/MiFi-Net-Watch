@@ -568,7 +568,7 @@ CARRIER_NAMES = {
     "mobile": "中国移动",
     "unicom": "中国联通",
     "telecom": "中国电信",
-    "other": "其他运营商",
+    "other": "中国广电",
     "vpn": "VPN/代理出口",
 }
 
@@ -581,7 +581,10 @@ RULES = (
     ("mobile", ("中国移动", "移动通信", "中移", "china mobile", "chinamobile", "cmcc", "移动")),
     ("unicom", ("中国联通", "联通", "unicom", "china169")),
     ("telecom", ("中国电信", "电信", "telecom", "chinanet", "ctcc")),
-    ("other", ("中国广电", "广电", "cbn", "broadcast network")),
+    # 广电：中文名、英文旧称 China Cable Television Network（ip-api 的 org 字段常用）、新英文名 China Broadnet、
+    # APNIC 网段名 CHINABTN（广电自有 IPv4 段）以及有线电视/广电宽带常见写法
+    ("other", ("中国广电", "中国广播电视网络", "广电", "cbn", "broadnet", "broadcast network",
+               "china cable", "cable television", "catv", "chinabtn")),
 )
 _RULES_MAP = dict(RULES)
 
@@ -1483,12 +1486,15 @@ def _empty_metrics() -> dict:
         "events": [],
         "battery_history": [],
         "traffic": {
+            "src": "",             # 空 = 旧版设备计数器格式（load 后由 record_net_traffic 迁移）；"local" = 本机网卡（GetIfTable2）
             "date": "",
-            "tx_bytes": 0,
-            "rx_bytes": 0,
-            "last_up": None,
-            "last_down": None,
+            "tx_bytes": 0,         # 今日上行（本机发送）
+            "rx_bytes": 0,         # 今日下行（本机接收）
+            "last_up": None,       # 上次采样的原始 OutOctets
+            "last_down": None,     # 上次采样的原始 InOctets
             "last_t": 0.0,
+            "last_if": None,       # 上次采样的接口索引（切换网卡/隧道时重置基线）
+            "last_alias": "",
             "samples": [],
             "days": {},
         },
@@ -1598,8 +1604,198 @@ def fmt_duration(sec) -> str:
     return f"{m} 分 {sec % 60} 秒"
 
 
+# ---------------------------------------------------------------- 本机网卡流量（GetIfTable2）
+# 实测上赞 SZ50 Air（SRB876 / 71.101.2899）等固件 getDevInfo 的 dataup/datadown 并不反映真实
+# WAN 流量（10MB 下载只计到几百字节，疑似硬件 NAT/流卸载绕过统计），因此实时网速与流量累计
+# 一律改用 Windows IP Helper 的网卡 64 位字节计数：锁定承载公网默认路由的网卡（WLAN / 以太网 /
+# VPN 隧道网卡），按前后两次采样的 OUT/IN OCTETS 差值计算。
+
+NET_SAMPLE_MIN_GAP = 30.0   # 速率曲线最短采样间隔（秒）；更密的调用只累加字节，不插采样点
+
+class _GUID(ctypes.Structure):
+    _fields_ = [
+        ("Data1", wt.DWORD),
+        ("Data2", wt.WORD),
+        ("Data3", wt.WORD),
+        ("Data4", ctypes.c_ubyte * 8),
+    ]
+
+
+class _MIB_IF_ROW2(ctypes.Structure):
+    """netioapi.h 的 MIB_IF_ROW2（行大小 1352 字节，64 位 InOctets/OutOctets）。"""
+    _fields_ = [
+        ("InterfaceLuid", ctypes.c_uint64),
+        ("InterfaceIndex", wt.ULONG),
+        ("InterfaceGuid", _GUID),
+        ("Alias", ctypes.c_wchar * 257),
+        ("Description", ctypes.c_wchar * 257),
+        ("PhysicalAddressLength", wt.ULONG),
+        ("PhysicalAddress", ctypes.c_ubyte * 32),
+        ("PermanentPhysicalAddress", ctypes.c_ubyte * 32),
+        ("Mtu", wt.ULONG),
+        ("Type", wt.ULONG),
+        ("TunnelType", ctypes.c_int),
+        ("MediaType", ctypes.c_int),
+        ("PhysicalMediumType", ctypes.c_int),
+        ("AccessType", ctypes.c_int),
+        ("DirectionType", ctypes.c_int),
+        ("InterfaceAndOperStatusFlags", ctypes.c_ubyte),
+        ("OperStatus", ctypes.c_int),
+        ("AdminStatus", ctypes.c_int),
+        ("MediaConnectState", ctypes.c_int),
+        ("NetworkGuid", _GUID),
+        ("ConnectionType", ctypes.c_int),
+        ("TransmitLinkSpeed", ctypes.c_uint64),
+        ("ReceiveLinkSpeed", ctypes.c_uint64),
+        ("InOctets", ctypes.c_uint64),
+        ("InUcastPkts", ctypes.c_uint64),
+        ("InNUcastPkts", ctypes.c_uint64),
+        ("InDiscards", ctypes.c_uint64),
+        ("InErrors", ctypes.c_uint64),
+        ("InUnknownProtos", ctypes.c_uint64),
+        ("InUcastOctets", ctypes.c_uint64),
+        ("InMulticastOctets", ctypes.c_uint64),
+        ("InBroadcastOctets", ctypes.c_uint64),
+        ("OutOctets", ctypes.c_uint64),
+        ("OutUcastPkts", ctypes.c_uint64),
+        ("OutNUcastPkts", ctypes.c_uint64),
+        ("OutDiscards", ctypes.c_uint64),
+        ("OutErrors", ctypes.c_uint64),
+        ("OutQLen", ctypes.c_uint64),
+        ("OutUcastOctets", ctypes.c_uint64),
+        ("OutMulticastOctets", ctypes.c_uint64),
+        ("OutBroadcastOctets", ctypes.c_uint64),
+    ]
+
+
+_IF_API = None
+
+
+def _if_api():
+    global _IF_API
+    if _IF_API is None:
+        lib = ctypes.WinDLL("iphlpapi", use_last_error=True)
+        lib.GetBestInterface.argtypes = [wt.DWORD, ctypes.POINTER(wt.ULONG)]
+        lib.GetBestInterface.restype = wt.DWORD
+        lib.GetIfTable2.argtypes = [ctypes.POINTER(ctypes.c_void_p)]
+        lib.GetIfTable2.restype = wt.DWORD
+        lib.FreeMibTable.argtypes = [ctypes.c_void_p]
+        lib.FreeMibTable.restype = None
+        _IF_API = lib
+    return _IF_API
+
+
+def net_if_counters():
+    """读取承载公网默认路由的网卡累计字节：返回 {index, alias, in, out} 或 None。
+
+    in = 本机接收（下行）字节，out = 本机发送（上行）字节，均为 64 位、自网卡初始化起累计。
+    默认路由查不到时（如断网、切网瞬间）返回 None，由调用方按「无采样」处理。
+    """
+    try:
+        lib = _if_api()
+        best = wt.ULONG(0)
+        dest = struct.unpack("<I", socket.inet_aton("223.5.5.5"))[0]
+        if lib.GetBestInterface(dest, ctypes.byref(best)) != 0 or not best.value:
+            return None
+        table = ctypes.c_void_p()
+        if lib.GetIfTable2(ctypes.byref(table)) != 0 or not table.value:
+            return None
+        try:
+            n = wt.ULONG.from_address(table.value).value
+            base = table.value + 8  # MIB_IF_TABLE2: ULONG NumEntries + 4 字节对齐填充
+            row_size = ctypes.sizeof(_MIB_IF_ROW2)
+            for i in range(min(int(n), 512)):
+                row = _MIB_IF_ROW2.from_address(base + i * row_size)
+                if row.InterfaceIndex == best.value:
+                    return {
+                        "index": int(row.InterfaceIndex),
+                        "alias": str(row.Alias or ""),
+                        "in": int(row.InOctets),
+                        "out": int(row.OutOctets),
+                    }
+            return None
+        finally:
+            lib.FreeMibTable(table)
+    except Exception:
+        return None
+
+
+def net_live_sample():
+    """供界面计算实时速率的轻量采样（不落盘）。"""
+    c = net_if_counters()
+    if not c:
+        return None
+    return {"t": time.time(), "idx": c["index"], "alias": c["alias"], "in": c["in"], "out": c["out"]}
+
+
+def record_net_traffic(now_ts: float = None) -> None:
+    """采样本机默认出口网卡，按增量累计当日上下行并记录速率采样点（每分钟一次）。"""
+    now_ts = time.time() if now_ts is None else now_ts
+    ts = datetime.fromtimestamp(now_ts).strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        cur = net_if_counters()
+    except Exception:
+        cur = None
+    try:
+        with _metrics_lock:
+            m = load_metrics()
+            tr = m.get("traffic")
+            if not isinstance(tr, dict):
+                tr = {}
+                m["traffic"] = tr
+            # 旧版本用设备固件计数器累计，数值失真：升级后首次运行清空并改为本机网卡口径
+            if tr.get("src") != "local":
+                tr.clear()
+                tr.update({
+                    "src": "local", "date": "", "tx_bytes": 0, "rx_bytes": 0,
+                    "last_up": None, "last_down": None, "last_t": 0.0,
+                    "last_if": None, "last_alias": "", "samples": [], "days": {},
+                })
+            today = ts[:10]
+            if not tr.get("date"):
+                tr["date"] = today
+            elif tr["date"] != today:
+                tr.setdefault("days", {})[tr["date"]] = {"tx": tr.get("tx_bytes", 0), "rx": tr.get("rx_bytes", 0)}
+                days = tr["days"]
+                for k in sorted(days)[:-31]:
+                    days.pop(k, None)
+                tr["date"] = today
+                tr["tx_bytes"] = 0
+                tr["rx_bytes"] = 0
+                tr["last_up"] = None
+                tr["last_down"] = None
+                tr["last_t"] = 0.0
+                tr["last_if"] = None
+            if cur is not None:
+                cur_up_b, cur_dn_b = cur["out"], cur["in"]   # 上行 = 发送，下行 = 接收
+                last_up, last_dn = tr.get("last_up"), tr.get("last_down")
+                last_t = tr.get("last_t") or 0.0
+                if (last_up is not None and last_dn is not None and last_t > 0
+                        and tr.get("last_if") == cur["index"]):
+                    du = cur_up_b - last_up
+                    dd = cur_dn_b - last_dn
+                    dt = now_ts - last_t
+                    if du >= 0 and dd >= 0 and dt > 0:
+                        tr["tx_bytes"] = tr.get("tx_bytes", 0) + du
+                        tr["rx_bytes"] = tr.get("rx_bytes", 0) + dd
+                        if dt >= NET_SAMPLE_MIN_GAP:
+                            samples = tr.setdefault("samples", [])
+                            samples.append({"t": int(now_ts), "up": round(du / dt, 1), "down": round(dd / dt, 1)})
+                            if len(samples) > 180:
+                                del samples[:-180]
+                    # 计数器回退（罕见）或为负时只重置基线，不计入
+                tr["last_up"] = cur_up_b
+                tr["last_down"] = cur_dn_b
+                tr["last_t"] = now_ts
+                tr["last_if"] = cur["index"]
+                tr["last_alias"] = cur.get("alias") or ""
+            save_metrics(m)
+    except Exception:
+        pass
+
+
 def record_device(dev, now_ts: float = None) -> None:
-    """记录设备遥测：重启检测、断连/恢复、流量累计、电量/温度看护。"""
+    """记录设备遥测：重启检测、断连/恢复、电量/温度看护（流量已改由 record_net_traffic 统计）。"""
     now_ts = time.time() if now_ts is None else now_ts
     ts = datetime.fromtimestamp(now_ts).strftime("%Y-%m-%d %H:%M:%S")
     try:
@@ -1626,49 +1822,8 @@ def record_device(dev, now_ts: float = None) -> None:
                 _event(m, "reboot", "随身 WiFi 发生重启",
                        f"运行时长由 {fmt_duration(prev_up)} 重置为 {fmt_duration(cur_up)}；重启后：{dev.get('snet') or '—'} / {dev.get('carrier') or '未知'}", ts)
 
-            # ---- 流量（设备累计字节计数，按增量累计到当天）----
-            tr = m["traffic"]
-            today = ts[:10]
-            if tr.get("date") and tr.get("date") != today:
-                tr.setdefault("days", {})[tr["date"]] = {"tx": tr.get("tx_bytes", 0), "rx": tr.get("rx_bytes", 0)}
-                days = tr["days"]
-                for k in sorted(days)[:-31]:
-                    days.pop(k, None)
-                tr["date"] = today
-                tr["tx_bytes"] = 0
-                tr["rx_bytes"] = 0
-            elif not tr.get("date"):
-                tr["date"] = today
-
             cur_up_b = _to_int(dev.get("data_up"))
             cur_dn_b = _to_int(dev.get("data_down"))
-            last_up = tr.get("last_up")
-            last_dn = tr.get("last_down")
-            last_t = tr.get("last_t") or 0.0
-            # 换卡（如移动/电信本地卡切换）后设备的累计计数口径可能不同：只重置基线，不计入流量
-            prev_iccid = str(prev.get("iccid") or "")
-            cur_iccid = str(dev.get("iccid") or "")
-            same_card = not (prev_iccid and cur_iccid and prev_iccid != cur_iccid)
-            if same_card and cur_up_b is not None and cur_dn_b is not None and last_up is not None and last_dn is not None:
-                du = cur_up_b - last_up
-                dd = cur_dn_b - last_dn
-                dt = max(0.0, now_ts - last_t)
-                if du >= 0 and dd >= 0:
-                    tr["tx_bytes"] = tr.get("tx_bytes", 0) + du
-                    tr["rx_bytes"] = tr.get("rx_bytes", 0) + dd
-                    if dt >= 2.0:
-                        samples = tr.setdefault("samples", [])
-                        samples.append({
-                            "t": int(now_ts),
-                            "up": round(du / dt, 1),
-                            "down": round(dd / dt, 1),
-                        })
-                        if len(samples) > 180:
-                            del samples[:-180]
-            if cur_up_b is not None and cur_dn_b is not None:
-                tr["last_up"] = cur_up_b
-                tr["last_down"] = cur_dn_b
-                tr["last_t"] = now_ts
 
             # ---- 健康看护（状态变化时才记录事件）----
             battery = _to_int(dev.get("battery"))
@@ -1898,19 +2053,34 @@ def _note_report(m: dict, verdict, outcome: str, mode: str, from_carrier: str, r
 def metrics_summary(limit_lat: int = 48, limit_events: int = 40) -> dict:
     m = load_metrics()
     tr = m.get("traffic") or {}
+    tx_now = int(tr.get("tx_bytes") or 0)
+    rx_now = int(tr.get("rx_bytes") or 0)
+    # 界面显示用：在落盘采样（每分钟一次）之间叠加当前网卡的实时增量，让「今日累计」连续增长
+    if tr.get("src") == "local":
+        try:
+            cur = net_if_counters()
+        except Exception:
+            cur = None
+        if (cur is not None and tr.get("date") == datetime.now().strftime("%Y-%m-%d")
+                and tr.get("last_if") == cur["index"]
+                and tr.get("last_up") is not None and tr.get("last_down") is not None):
+            tx_now += max(0, cur["out"] - int(tr["last_up"]))
+            rx_now += max(0, cur["in"] - int(tr["last_down"]))
     days = tr.get("days") or {}
     if tr.get("date"):
         days = dict(days)
-        days[tr["date"]] = {"tx": tr.get("tx_bytes", 0), "rx": tr.get("rx_bytes", 0)}
+        days[tr["date"]] = {"tx": tx_now, "rx": rx_now}
     day_list = [{"date": k, "tx": int(v.get("tx", 0)), "rx": int(v.get("rx", 0))}
                 for k, v in sorted(days.items())[-7:]]
     return {
         "latency": (m.get("latency") or [])[-limit_lat:],
         "events": (m.get("events") or [])[-limit_events:],
         "traffic": {
+            "src": tr.get("src") or "",
             "date": tr.get("date") or "",
-            "tx_bytes": int(tr.get("tx_bytes") or 0),
-            "rx_bytes": int(tr.get("rx_bytes") or 0),
+            "tx_bytes": tx_now,
+            "rx_bytes": rx_now,
+            "alias": tr.get("last_alias") or "",
             "samples": (tr.get("samples") or [])[-60:],
             "days": day_list,
         },

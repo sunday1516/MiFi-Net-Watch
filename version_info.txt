@@ -18,12 +18,12 @@ VSVersionInfo(
           [
             StringStruct('CompanyName', 'MiFi Net Watch'),
             StringStruct('FileDescription', 'MiFi 网络状态 - 随身 WiFi 运营商监控'),
-            StringStruct('FileVersion', '1.2.0.0'),
+            StringStruct('FileVersion', '1.2.6.0'),
             StringStruct('InternalName', 'MiFiNetWatch'),
             StringStruct('LegalCopyright', 'MIT License'),
             StringStruct('OriginalFilename', 'MiFiNetWatch.exe'),
             StringStruct('ProductName', 'MiFi 网络状态'),
-            StringStruct('ProductVersion', '1.2.0.0'),
+            StringStruct('ProductVersion', '1.2.6.0'),
           ],
         )
       ]
