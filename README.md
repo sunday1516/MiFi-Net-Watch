@@ -1,4 +1,4 @@
-# MiFi Net Watch · 随身 WiFi 网络监控
+# MiFi Net Watch For 上赞 SZ50 Air · 随身 WiFi 网络监控
 
 在 Windows 托盘查看当前公网出口运营商。连接兼容的随身 WiFi 后，还能查看信号、流量和电量，手动切卡，或让程序在出口偏离目标时自动切回。
 
