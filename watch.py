@@ -508,6 +508,36 @@ def tray_command() -> list:
     return [_pythonw_path(), str(BASE_DIR / "tray.py")]
 
 
+PANEL_SHOW = "Local\\MiFiNetWatchPanelShow"
+PANEL_TITLE = "MiFi 网络状态"
+
+
+def wake_panel():
+    """由托盘或第二个面板进程通知已有 Tk 主线程恢复窗口。"""
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.OpenEventW.argtypes = [wt.DWORD, wt.BOOL, wt.LPCWSTR]
+    k.OpenEventW.restype = wt.HANDLE
+    k.SetEvent.argtypes = [wt.HANDLE]
+    k.CloseHandle.argtypes = [wt.HANDLE]
+    event = k.OpenEventW(0x0002, False, PANEL_SHOW)
+    if not event:
+        return False
+    try:
+        user = ctypes.WinDLL("user32", use_last_error=True)
+        user.FindWindowW.argtypes = [wt.LPCWSTR, wt.LPCWSTR]
+        user.FindWindowW.restype = wt.HWND
+        user.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
+        user.AllowSetForegroundWindow.argtypes = [wt.DWORD]
+        window = user.FindWindowW("TkTopLevel", PANEL_TITLE)
+        if window:
+            pid = wt.DWORD()
+            if user.GetWindowThreadProcessId(window, ctypes.byref(pid)) and pid.value:
+                user.AllowSetForegroundWindow(pid)
+        return bool(k.SetEvent(event))
+    finally:
+        k.CloseHandle(event)
+
+
 def panel_command(managed: bool = True) -> list:
     """启动状态面板实例的命令（exe 运行时通过 --panel 复用同一个 exe）。"""
     if is_frozen():
@@ -519,12 +549,12 @@ def panel_command(managed: bool = True) -> list:
     return cmd
 
 
-def launch_detached(cmd: list) -> None:
+def launch_detached(cmd: list):
     """后台分离启动子进程（不弹黑框、不继承句柄）。"""
     import subprocess
 
     flags = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
-    subprocess.Popen(
+    return subprocess.Popen(
         cmd,
         cwd=str(BASE_DIR),
         creationflags=flags,
@@ -635,7 +665,30 @@ _CYCLE_LOCK = threading.Lock()
 
 # ---------------------------------------------------------------- 网络查询
 
-def http_get(url: str, timeout: float = TIMEOUT) -> bytes:
+def _query_interface(resp):
+    """按实际连接的远端地址查询 Windows 路由。无可用套接字时保留旧判定。"""
+    try:
+        sock = resp.fp.raw._sock
+        host = sock.getpeername()[0]
+        family = sock.family
+        if family == socket.AF_INET:
+            address = struct.pack("=HH4s8x", family, 0, socket.inet_pton(family, host))
+        elif family == socket.AF_INET6:
+            address = struct.pack("=HHI16sI", family, 0, 0, socket.inet_pton(family, host), 0)
+        else:
+            return None
+        fn = ctypes.WinDLL("iphlpapi").GetBestInterfaceEx
+        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(wt.ULONG)]
+        fn.restype = wt.ULONG
+        index = wt.ULONG()
+        if fn(ctypes.create_string_buffer(address), ctypes.byref(index)) == 0 and index.value:
+            return (family, index.value)
+    except (AttributeError, OSError, ValueError, TypeError, IndexError, ctypes.ArgumentError):
+        pass
+    return None
+
+
+def http_get(url: str, timeout: float = TIMEOUT, *, route=None) -> bytes:
     req = urllib.request.Request(
         url,
         headers={"User-Agent": UA, "Accept": "*/*", "Cache-Control": "no-cache"},
@@ -643,6 +696,8 @@ def http_get(url: str, timeout: float = TIMEOUT) -> bytes:
     # 不走系统代理，直接反映本机出口网络
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with opener.open(req, timeout=timeout) as resp:
+        if route is not None:
+            route["interface"] = _query_interface(resp)
         return resp.read()
 
 
@@ -737,11 +792,13 @@ def collect(timeout: float = TIMEOUT):
 
     def add(name, url, parser):
         try:
-            r = parser(http_get(url, timeout))
+            route = {}
+            r = parser(http_get(url, timeout, route=route))
         except Exception:
             return False
         if not r or not r.get("desc"):
             return False
+        r["interface"] = route.get("interface")
         r["cls"], r["known"] = classify(r["desc"])
         results.append(r)
         return True
@@ -831,6 +888,7 @@ VPN_NAME_HINTS = (
     "clash", "mihomo", "sing-box", "singbox", "v2ray", "xray",
     "shadowsocks", "tailscale", "zerotier", "anyconnect", "globalprotect",
     "fortinet", "sangfor", "easyconnect", "vpn",
+    "ikev2", "sstp", "l2tp", "pptp", "hiddify", "nekoray",
 )
 _VPN_EXCLUDE = ("vethernet", "hyper-v", "vmware", "virtualbox", "loopback", "bluetooth")
 _TUN_RE = re.compile(r"(?:^|[^a-z0-9])tun[0-9]*(?:[^a-z0-9]|$)")
@@ -849,8 +907,8 @@ def _looks_like_vpn(name: str, desc: str, if_type: int) -> bool:
     return if_type in _VPN_IFTYPES
 
 
-def vpn_adapters():
-    """返回当前处于 Up 状态的 VPN / 代理虚拟网卡名称列表（不可用时返回空列表）。"""
+def _vpn_interfaces():
+    """返回活动隧道网卡的 IPv4 和 IPv6 索引，仅在内存中用于路由匹配。"""
     if ctypes.sizeof(ctypes.c_void_p) != 8:
         return []
     try:
@@ -886,13 +944,40 @@ def vpn_adapters():
             desc = ctypes.wstring_at(desc_ptr) if desc_ptr else ""
             name = ctypes.wstring_at(name_ptr) if name_ptr else ""
             if oper == 1 and _looks_like_vpn(name, desc, if_type):
-                label = name or desc
-                if label and label not in out:
-                    out.append(label)
+                if4 = ctypes.c_uint32.from_address(addr + 4).value
+                if6 = ctypes.c_uint32.from_address(addr + 108).value
+                if if4:
+                    out.append((socket.AF_INET, if4))
+                if if6:
+                    out.append((socket.AF_INET6, if6))
             addr = nxt
         return out
     except Exception:
         return []
+
+
+def _proxy_mode():
+    """读取当前用户的代理开关。仅返回类别，不记录地址，也不访问 PAC。"""
+    key = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as reg:
+            def value(name):
+                try:
+                    return winreg.QueryValueEx(reg, name)[0]
+                except OSError:
+                    return None
+            if value("ProxyEnable") == 1 and str(value("ProxyServer") or "").strip():
+                return "系统代理已启用"
+            if str(value("AutoConfigURL") or "").strip():
+                return "已配置 PAC"
+    except OSError:
+        pass
+    return ""
+
+
+def local_network_status():
+    """面板独立刷新，仅读取本机状态，不触发公网查询或切卡。"""
+    return " · ".join(filter(None, ("VPN 网卡在线" if _vpn_interfaces() else "", _proxy_mode())))
 
 
 def detect_vpn(results=None):
@@ -901,14 +986,21 @@ def detect_vpn(results=None):
     两路信号：
       1) 本机有活动的 VPN/代理虚拟网卡（Clash / Mihomo / WireGuard / OpenVPN / TAP 等）
       2) 公网出口 IP 被标记为代理/数据中心，或归属地不在中国大陆
-    返回 {"reasons": [...], "adapters": [...], "ip": str, "desc": str} 或 None。
+    运营商结果不能覆盖已命中的隧道路由。未命中时仍保留游戏加速器过滤。
     """
-    adapters = vpn_adapters()
+    interfaces = set(_vpn_interfaces())
+    routed = [r for r in results or [] if r.get("interface") in interfaces]
     reasons = []
     exit_ip = ""
     exit_desc = ""
-    if adapters:
-        reasons.append("检测到活动虚拟网卡：" + "、".join(adapters))
+    if routed:
+        reasons.append("出口查询命中 VPN 网卡路由")
+        if any(r.get("interface") and r["interface"] not in interfaces for r in results):
+            reasons.append("查询走了不同网卡，可能存在分流")
+        exit_ip = routed[0].get("ip") or ""
+        exit_desc = routed[0].get("desc") or ""
+    elif interfaces:
+        reasons.append("检测到活动虚拟网卡")
     for r in results or []:
         if r.get("source") != "ip-api.com":
             continue
@@ -920,14 +1012,14 @@ def detect_vpn(results=None):
             reasons.append("出口 IP 属于数据中心/托管机房")
         if is_foreign:
             reasons.append("出口位于中国境外（" + (r.get("country") or cc) + "）")
-        if r.get("proxy") or r.get("hosting") or is_foreign:
+        if not routed and (r.get("proxy") or r.get("hosting") or is_foreign):
             exit_ip = r.get("ip") or exit_ip
             exit_desc = r.get("desc") or exit_desc
     if not reasons:
         return None
 
-    # 虚拟网卡在线，但出口明确是国内基础运营商（如部分游戏加速器虚拟网卡）时不算 VPN
-    if adapters and not exit_ip:
+    # 只有网卡在线、查询没有命中隧道路由时，仍允许国内运营商结果覆盖弱信号。
+    if interfaces and not routed and not exit_ip:
         known_cn = any(
             r.get("known") and r.get("cls") in ("mobile", "unicom", "telecom", "other")
             for r in (results or [])
@@ -945,7 +1037,7 @@ def detect_vpn(results=None):
         if pick:
             exit_ip = pick.get("ip") or ""
             exit_desc = exit_desc or pick.get("desc") or ""
-    return {"reasons": seen, "adapters": adapters, "ip": exit_ip, "desc": exit_desc}
+    return {"reasons": seen, "ip": exit_ip, "desc": exit_desc}
 
 
 def current_verdict():

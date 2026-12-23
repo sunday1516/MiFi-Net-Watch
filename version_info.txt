@@ -1,8 +1,8 @@
 # UTF-8
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 2, 0, 0),
-    prodvers=(1, 2, 0, 0),
+    filevers=(1, 2, 7, 0),
+    prodvers=(1, 2, 7, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -18,12 +18,12 @@ VSVersionInfo(
           [
             StringStruct('CompanyName', 'MiFi Net Watch'),
             StringStruct('FileDescription', 'MiFi 网络状态 - 随身 WiFi 运营商监控'),
-            StringStruct('FileVersion', '1.2.6.0'),
+            StringStruct('FileVersion', '1.2.7.0'),
             StringStruct('InternalName', 'MiFiNetWatch'),
             StringStruct('LegalCopyright', 'MIT License'),
             StringStruct('OriginalFilename', 'MiFiNetWatch.exe'),
             StringStruct('ProductName', 'MiFi 网络状态'),
-            StringStruct('ProductVersion', '1.2.6.0'),
+            StringStruct('ProductVersion', '1.2.7.0'),
           ],
         )
       ]

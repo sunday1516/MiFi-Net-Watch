@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """MiFi 网络状态窗口（独立桌面窗口，Tkinter + Pillow；可打包进单文件 exe）。
 
-桌面面板 v1.2.0：浅灰画布、白色圆角卡片、分组开关、胶囊按钮与分段标签栏；
+桌面面板：浅灰画布、白色圆角卡片、分组开关、胶囊按钮与分段标签栏；
   - 窗口尺寸按屏幕工作区自适应并记住上次尺寸 / 位置 / 页签；图表带坐标轴刻度与时间刻度
   - 自绘控件支持 Tab 聚焦、回车 / 空格操作与开关、分段的缓动动画；弹窗居中并支持 Esc 关闭
   - 托盘左键 / 菜单“打开状态面板”启动时自动带上 --managed，托盘退出后窗口随之关闭
@@ -40,7 +40,7 @@ EVENT_SWITCH_UNICOM = "Local\\MiFiNetWatchSwitchUnicom"
 EVENT_SETTINGS = "Local\\MiFiNetWatchSettings"
 EVENT_RESCHEDULE = "Local\\MiFiNetWatchReschedule"
 EVENT_GAME_MODE = "Local\\MiFiNetWatchGameMode"
-WINDOW_TITLE = "MiFi 网络状态"
+WINDOW_TITLE = watch.PANEL_TITLE
 
 _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 _kernel32.OpenMutexW.argtypes = [wt.DWORD, wt.BOOL, wt.LPCWSTR]
@@ -52,6 +52,10 @@ _kernel32.SetEvent.restype = wt.BOOL
 _kernel32.CloseHandle.argtypes = [wt.HANDLE]
 _kernel32.CreateMutexW.argtypes = [wt.LPVOID, wt.BOOL, wt.LPCWSTR]
 _kernel32.CreateMutexW.restype = wt.HANDLE
+_kernel32.CreateEventW.argtypes = [wt.LPVOID, wt.BOOL, wt.BOOL, wt.LPCWSTR]
+_kernel32.CreateEventW.restype = wt.HANDLE
+_kernel32.WaitForSingleObject.argtypes = [wt.HANDLE, wt.DWORD]
+_kernel32.WaitForSingleObject.restype = wt.DWORD
 
 BASE = watch.BASE_DIR
 LOG_FILE = watch.LOG_FILE
@@ -419,6 +423,7 @@ def build_state() -> dict:
     active = alive and lock_enabled
     return {
         "state": st,
+        "local_network": watch.local_network_status(),
         "device": dev,
         "device_live": dev_live,
         "sample_time": _dev_cache["t"],
@@ -1577,6 +1582,9 @@ class PanelApp:
         self.busy = False
         self.deadline = 0.0
         self._closing = False
+        self._visible = threading.Event()
+        self._visible.set()
+        self._show_event = _kernel32.CreateEventW(None, False, False, watch.PANEL_SHOW)
         self._rendered_seq = -1
         self._sig_timeline = None
         self._sig_history = None
@@ -1627,7 +1635,11 @@ class PanelApp:
         root.minsize(int(min_w), int(min_h))
         root.configure(bg=BG)
         self._set_window_icon()
-        root.protocol("WM_DELETE_WINDOW", self.close)
+        root.protocol("WM_DELETE_WINDOW", self._hide if managed and self._show_event else self.close)
+        if self._show_event:
+            root.bind("<<MiFiRestore>>", self._restore)
+            if managed:
+                root.bind("<Unmap>", self._on_unmap, add="+")
         root.bind_all("<MouseWheel>", self._on_mousewheel)
 
         self._setup_style()
@@ -1647,6 +1659,8 @@ class PanelApp:
         threading.Thread(target=self._state_loop, daemon=True, name="mifi-ui-state").start()
         if managed:
             threading.Thread(target=self._watchdog, daemon=True, name="mifi-ui-watch").start()
+        if self._show_event:
+            threading.Thread(target=self._wait_restore, daemon=True, name="mifi-ui-restore").start()
         root.after(120, self._drain_queue)
         root.after(150, self._poll_snapshot)
         root.after(300, self._countdown_loop)
@@ -1663,7 +1677,7 @@ class PanelApp:
             d = self._load_prefs()
             try:
                 ww, wh = self.root.winfo_width(), self.root.winfo_height()
-                if ww > sp(200) and wh > sp(200):
+                if self.root.state() == "normal" and ww > sp(200) and wh > sp(200):
                     d["w"] = int(round(ww / SCALE))
                     d["h"] = int(round(wh / SCALE))
                     d["x"] = int(round(self.root.winfo_rootx() / SCALE))
@@ -1988,7 +2002,8 @@ class PanelApp:
             tk.Frame(summary,bg=BORDER,width=1).pack(side="right",fill="y",pady=8)
         hb_left=tk.Frame(summary,bg=CARD)
         hb_left.pack(side="left",fill="x",expand=True)
-        self._label(hb_left, "当前出口运营商", size=9, fg=FAINT, bg=CARD).pack(anchor="w",pady=(3,0))
+        self.exit_caption = self._label(hb_left, "上次检测的公网出口", size=9, fg=FAINT, bg=CARD)
+        self.exit_caption.pack(anchor="w", pady=(3,0))
         hrow = tk.Frame(hb_left, bg=CARD)
         hrow.pack(fill="x",pady=(1,0))
         self.carrier_lbl = self._label(hrow, "—", size=24, bold=True, fg=TEXT, bg=CARD)
@@ -2310,8 +2325,59 @@ class PanelApp:
         Tooltip(self.hist, self._hist_tip_text, delay=500)
 
     # ------------------------------------------------------------ 主循环 / 线程
+    def _wait_restore(self):
+        """内核事件唤醒 Tk，无需在隐藏期间轮询窗口。"""
+        handle = self._show_event
+        try:
+            while _kernel32.WaitForSingleObject(handle, 0xFFFFFFFF) == 0:
+                if self._closing:
+                    return
+                self.root.event_generate("<<MiFiRestore>>", when="tail")
+        except (RuntimeError, tk.TclError):
+            if not self._closing:
+                self.post(self._restore)
+        finally:
+            _kernel32.CloseHandle(handle)
+            self._show_event = None
+
+    def _on_unmap(self, event):
+        if event.widget is self.root and not self._closing and self._visible.is_set():
+            self.root.after_idle(self._hide_minimized)
+
+    def _hide_minimized(self):
+        if not self._closing and self.root.state() == "iconic":
+            self._hide()
+
+    def _hide(self):
+        if self._closing or not self._visible.is_set():
+            return
+        if not self._show_event:
+            self.close()
+            return
+        if self.root.state() in ("normal", "zoomed"):
+            self._save_prefs(tab=self.seg._idx)
+        self._visible.clear()
+        self.root.withdraw()
+
+    def _restore(self, _event=None):
+        if self._closing:
+            return
+        if not self._visible.is_set():
+            self._prev_live = None
+            self._has_rate = False
+            self._visible.set()
+        if self.root.state() in ("withdrawn", "iconic"):
+            self.root.deiconify()
+        window = self.root.grab_current() or self.root
+        window = window.winfo_toplevel()
+        window.lift()
+        window.focus_force()
+
     def _state_loop(self):
         while not self._closing:
+            self._visible.wait()
+            if self._closing:
+                break
             try:
                 snap = build_state()
             except Exception:
@@ -2355,7 +2421,7 @@ class PanelApp:
             return
         with self.lock:
             seq, snap = self.seq, self.latest
-        if snap is not None and seq != self._rendered_seq:
+        if self._visible.is_set() and snap is not None and seq != self._rendered_seq:
             self._rendered_seq = seq
             try:
                 self.render(snap)
@@ -2370,7 +2436,8 @@ class PanelApp:
         if self._closing:
             return
         try:
-            self._update_countdown()
+            if self._visible.is_set():
+                self._update_countdown()
         except Exception:
             pass
         self.root.after(500, self._countdown_loop)
@@ -2394,6 +2461,9 @@ class PanelApp:
         except Exception:
             pass
         self._closing = True
+        self._visible.set()
+        if self._show_event:
+            _kernel32.SetEvent(self._show_event)
         try:
             self.root.destroy()
         except Exception:
@@ -2921,11 +2991,15 @@ class PanelApp:
             and bool(settings.get("manual_target"))
             and settings.get("manual_target") != (d.get("lock") or {}).get("key")
         )
-        signature=(normal,is_vpn,hold_show,settings.get("manual_target"),(d.get("lock") or {}).get("key"),
+        local = d.get("local_network") or ""
+        signature=(local,d.get("lock_enabled"),normal,is_vpn,hold_show,settings.get("manual_target"),(d.get("lock") or {}).get("key"),
                    str(st.get("vpn")),d.get("game_mode"),d.get("game_auto"),d.get("game_mode_manual"),tuple(d.get("game_detected") or []))
         if signature == getattr(self,"_banner_key",None):
             return
         self._banner_key = signature
+        self.exit_caption.configure(
+            text=(local + "  |  " if local else "") + "上次检测的公网出口",
+            fg=ST["vpn"][1] if local else FAINT)
         for child in self.banners.pack_slaves():
             child.pack_forget()
         self.banners.configure(height=1)
@@ -2933,11 +3007,18 @@ class PanelApp:
             self._bar_labels[self.normal_bar].configure(
                 text="当前为普通网络（未连接随身 WiFi 设备）：公网出口检测、延迟与事件时间线正常；自动切卡与设备遥测不可用。")
             self.normal_bar.pack(fill="x", pady=(0, 8))
-        if is_vpn:
-            reasons = ((st.get("vpn") or {}).get("reasons") or [])
-            self._bar_labels[self.vpn_bar].configure(
-                text="检测到 VPN / 代理出口" + (f"（{'；'.join(reasons)}）" if reasons else "") +
-                     " · 已跳过运营商判定与自动矫正，不会因 VPN 出口误切网络；退出 VPN 后自动恢复。")
+        if local or is_vpn:
+            parts = [local] if local else []
+            if is_vpn:
+                reasons = (st.get("vpn") or {}).get("reasons") or []
+                parts.append("上次检测为 VPN / 代理出口，已跳过自动切卡")
+                if reasons:
+                    parts.append("，".join(reasons))
+            else:
+                parts.append("本程序的公网查询不使用系统代理，分流时仍可能显示运营商")
+            if not d.get("lock_enabled"):
+                parts.append("点击「立即检测」更新出口")
+            self._bar_labels[self.vpn_bar].configure(text="  ·  ".join(parts))
             self.vpn_bar.pack(fill="x", pady=(0, 8))
         if hold_show:
             manual = settings.get("manual_target") or ""
@@ -3070,7 +3151,7 @@ class PanelApp:
             badge_text, badge_bg, badge_fg = "已锁定目标", ST["ok"][0], ST["ok"][1]
         elif d.get("lock_enabled") is not True:
             dot_cls = "warn"
-            badge_text, badge_bg, badge_fg = "自动锁定已关闭 · 仅监测", ST["neutral"][0], ST["neutral"][1]
+            badge_text, badge_bg, badge_fg = "自动锁定已关闭 · 手动检测", ST["neutral"][0], ST["neutral"][1]
         else:
             dot_cls = "ok" if st.get("time") else ""
             badge_text, badge_bg, badge_fg = "当前出口", ST["neutral"][0], ST["neutral"][1]
@@ -3820,7 +3901,8 @@ def main() -> int:
     managed = "--managed" in sys.argv
     mutex = _kernel32.CreateMutexW(None, False, PANEL_MUTEX)
     if mutex and ctypes.get_last_error() == 183:
-        _activate_existing()
+        if not watch.wake_panel():
+            _activate_existing()
         return 0
     _enable_dpi_awareness()
     root = tk.Tk()

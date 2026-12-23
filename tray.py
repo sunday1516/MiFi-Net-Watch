@@ -31,6 +31,7 @@ import struct
 from datetime import datetime
 
 import watch
+import tray_tools
 
 BASE_DIR = watch.BASE_DIR
 if str(BASE_DIR) not in sys.path:
@@ -197,6 +198,7 @@ user32.TrackPopupMenu.restype = wt.BOOL
 user32.DestroyMenu.argtypes = [wt.HMENU]
 user32.GetCursorPos.argtypes = [ctypes.POINTER(wt.POINT)]
 user32.SetForegroundWindow.argtypes = [wt.HWND]
+user32.MessageBoxW.argtypes = [wt.HWND, wt.LPCWSTR, wt.LPCWSTR, wt.UINT]
 
 shell32.Shell_NotifyIconW.argtypes = [wt.DWORD, ctypes.POINTER(NOTIFYICONDATAW)]
 shell32.Shell_NotifyIconW.restype = wt.BOOL
@@ -962,11 +964,115 @@ def _on_game_mode_changed():
     _apply_result(v)
 
 
+_panel_process = None
+_last_open = -1.0
+
+
 def open_panel():
+    """优先唤醒已加载的面板。冷启动时合并连续点击和双击。"""
+    global _panel_process, _last_open
+    now = time.monotonic()
+    if now - _last_open < 0.32:
+        return
+    _last_open = now
     try:
-        watch.launch_detached(watch.panel_command(managed=True))
+        if watch.wake_panel():
+            return
+        if _panel_process is not None and _panel_process.poll() is None:
+            return
+        _panel_process = watch.launch_detached(watch.panel_command(managed=True))
     except Exception as exc:
         watch.append_log(datetime.now().strftime("%Y-%m-%d %H:%M:%S") + f" [ERROR] open panel: {exc!r}")
+
+
+def _choose_zip():
+    """原生另存为窗口，取消不写文件。"""
+    class OPENFILENAMEW(ctypes.Structure):
+        _fields_ = [
+            ("lStructSize", wt.DWORD), ("hwndOwner", wt.HWND), ("hInstance", wt.HINSTANCE),
+            ("lpstrFilter", wt.LPCWSTR), ("lpstrCustomFilter", wt.LPWSTR),
+            ("nMaxCustFilter", wt.DWORD), ("nFilterIndex", wt.DWORD),
+            ("lpstrFile", wt.LPWSTR), ("nMaxFile", wt.DWORD), ("lpstrFileTitle", wt.LPWSTR),
+            ("nMaxFileTitle", wt.DWORD), ("lpstrInitialDir", wt.LPCWSTR),
+            ("lpstrTitle", wt.LPCWSTR), ("Flags", wt.DWORD), ("nFileOffset", wt.WORD),
+            ("nFileExtension", wt.WORD), ("lpstrDefExt", wt.LPCWSTR),
+            ("lCustData", wt.LPARAM), ("lpfnHook", wt.LPVOID), ("lpTemplateName", wt.LPCWSTR),
+            ("pvReserved", wt.LPVOID), ("dwReserved", wt.DWORD), ("FlagsEx", wt.DWORD),
+        ]
+    dialog = ctypes.WinDLL("comdlg32")
+    dialog.GetSaveFileNameW.argtypes = [ctypes.POINTER(OPENFILENAMEW)]
+    dialog.GetSaveFileNameW.restype = wt.BOOL
+    buf = ctypes.create_unicode_buffer(f"MiFi-Feedback-{datetime.now():%Y%m%d-%H%M%S}.zip", 32768)
+    ofn = OPENFILENAMEW()
+    ofn.lStructSize = ctypes.sizeof(ofn)
+    ofn.hwndOwner = hwnd
+    ofn.lpstrTitle = "保存脱敏反馈包（仅本地保存，不会上传）"
+    ofn.lpstrFilter = "ZIP 压缩包 (*.zip)\0*.zip\0\0"
+    ofn.nFilterIndex = 1
+    ofn.lpstrDefExt = "zip"
+    ofn.lpstrFile = ctypes.cast(buf, wt.LPWSTR)
+    ofn.nMaxFile = len(buf)
+    ofn.Flags = 0x80000 | 0x800 | 0x8 | 0x2  # Explorer, path exists, no chdir, overwrite prompt
+    if dialog.GetSaveFileNameW(ctypes.byref(ofn)):
+        return buf.value
+    if dialog.CommDlgExtendedError():
+        raise OSError("Save dialog failed")
+    return None
+
+
+def _feedback():
+    path = _choose_zip()
+    if not path:
+        return
+    if not path.lower().endswith(".zip"):
+        user32.MessageBoxW(None, "文件名需要以 .zip 结尾，请重新选择。", "导出反馈包", 0x30)
+        return
+    tray_tools.export_feedback(path, BASE_DIR)
+    msg = ("反馈包已保存到\n" + path + "\n\n包含检测时间、运营商类别、部分设置、事件和脱敏日志。"
+           "\n没有自动上传。请检查内容后再发给作者。\n\n打开所在文件夹吗？")
+    if user32.MessageBoxW(None, msg, "反馈包已生成", 0x40 | 0x04) == 6:
+        os.startfile(os.path.dirname(path))
+
+
+def _update():
+    try:
+        tag = tray_tools.check_update()
+    except Exception as exc:
+        rate = getattr(exc, "code", None) in (403, 429)
+        why = "GitHub 暂时限制了请求，请稍后再试。" if rate else "暂时无法获取 Windows 版本信息，请检查网络后重试。"
+        if user32.MessageBoxW(None, why + "\n\n打开 GitHub 发行页面手动查看吗？",
+                             "检查更新", 0x30 | 0x04 | 0x100) == 6:
+            os.startfile(tray_tools.RELEASES)
+        return
+    current = tray_tools.version_key(tray_tools.VERSION)
+    latest = tray_tools.version_key(tag)
+    info = f"当前版本    v{tray_tools.VERSION}\n最新 Windows 正式版    {tag}"
+    if latest > current:
+        if user32.MessageBoxW(None, info + "\n\n打开 GitHub 发行页面下载新版本吗？\n更新前请退出托盘，保留原数据文件。",
+                              "发现新版本", 0x40 | 0x04) == 6:
+            os.startfile(tray_tools.RELEASES + "/tag/" + tag)
+    else:
+        user32.MessageBoxW(None, info + "\n\n目前没有更新的 Windows 正式版。", "检查更新", 0x40)
+
+
+_jobs = {11: threading.Lock(), 12: threading.Lock()}
+
+
+def _start_tool(cmd):
+    lock = _jobs[cmd]
+    if not lock.acquire(blocking=False):
+        return
+
+    def work():
+        try:
+            (_feedback if cmd == 11 else _update)()
+        except Exception as exc:
+            watch.append_log(f"{datetime.now():%Y-%m-%d %H:%M:%S} [ERROR] tray: {type(exc).__name__}")
+            message = "请检查保存位置、文件占用和写入权限。" if cmd == 11 else "请检查默认浏览器设置。"
+            user32.MessageBoxW(None, message, "操作未完成", 0x30)
+        finally:
+            lock.release()
+    threading.Thread(target=work, name=f"tray-tool-{cmd}", daemon=True).start()
 
 
 def create_start_menu_shortcut() -> tuple:
@@ -1213,6 +1319,11 @@ def _popup_menu():
     user32.AppendMenuW(menu, MF_STRING | (MF_CHECKED if auto_on else 0), 8, "开机自启")
     user32.AppendMenuW(menu, MF_STRING, 10, "创建开始菜单快捷方式")
     user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
+    for cid, label, busy in ((11, "导出反馈包（脱敏）…", "正在导出反馈包…"),
+                             (12, "检查更新…", "正在检查更新…")):
+        running = _jobs[cid].locked()
+        user32.AppendMenuW(menu, MF_STRING | (1 if running else 0), cid, busy if running else label)
+    user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
     user32.AppendMenuW(menu, MF_STRING, 9, "退出程序（停止巡检与记录）")
     pt = wt.POINT()
     user32.GetCursorPos(ctypes.byref(pt))
@@ -1253,6 +1364,8 @@ def _popup_menu():
             user32.MessageBoxW(hwnd, msg, "MiFi 网络状态", 0x40)  # MB_OK | MB_ICONINFORMATION
         except Exception:
             pass
+    elif cmd in _jobs:
+        _start_tool(cmd)
     elif cmd == 9:
         quit_app()
 
