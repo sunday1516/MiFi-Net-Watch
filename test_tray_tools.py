@@ -16,6 +16,26 @@ def release(tag, file="mifi-net-watch-v9.0.0-windows.zip", **kw):
 
 
 class SupportTests(unittest.TestCase):
+    def test_upgrade_autostart(self):
+        new = r"C:\Program Files\MiFiPilot\MiFiPilot.exe"
+        old = str(Path(new).with_name("MiFiNetWatch.exe"))
+        with patch.object(watch, "is_frozen", return_value=True), \
+             patch.object(watch.sys, "executable", new), patch.object(watch.winreg, "OpenKey"), \
+             patch.object(watch.winreg, "QueryValueEx") as read, patch.object(watch.winreg, "SetValueEx") as write:
+            for value in (old, f'"{old}"', "", old + " --custom", r"C:\Other\MiFiNetWatch.exe", new, None):
+                write.reset_mock()
+                read.side_effect = FileNotFoundError if value is None else None
+                read.return_value = value, watch.winreg.REG_SZ
+                watch.migrate_legacy_autostart()
+                if value in (old, f'"{old}"'):
+                    self.assertEqual(write.call_args.args[-1], f'"{new}"')
+                else:
+                    write.assert_not_called()
+
+    def test_brand_update(self):
+        self.assertEqual(tools.VERSION, "1.3.0")
+        self.assertEqual(tools.latest_windows([release("v1.3.0", "MiFiPilot-v1.3.0-Windows.zip")]), "v1.3.0")
+
     def test_privacy(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(watch, "local_network_status", return_value="VPN 网卡在线"):
             base = Path(folder)
@@ -99,7 +119,7 @@ class SupportTests(unittest.TestCase):
 
     def test_no_unrequested_open(self):
         with patch.object(tray.user32, "MessageBoxW",return_value=7), patch.object(tray.os, "startfile") as start:
-            for response in ["v1.2.0","v1.2.7","v1.2.8"]:
+            for response in ["v1.2.0","v1.3.0","v1.3.1"]:
                 with patch.object(tools,"check_update",return_value=response):
                     tray._update()
             with patch.object(tools,"check_update",side_effect=TimeoutError()):
@@ -109,9 +129,9 @@ class SupportTests(unittest.TestCase):
     def test_update_link(self):
         with patch.object(tray.user32,"MessageBoxW",return_value=6),patch.object(tray.os,"startfile") as start, \
              patch.object(tools.urllib.request,"urlopen") as get:
-            get.return_value.__enter__.return_value.read.return_value=json.dumps([release("v1.2.8")]).encode()
+            get.return_value.__enter__.return_value.read.return_value=json.dumps([release("v1.3.1")]).encode()
             tray._update()
-            start.assert_called_once_with(tools.RELEASES+"/tag/v1.2.8")
+            start.assert_called_once_with(tools.RELEASES+"/tag/v1.3.1")
             self.assertEqual(get.call_args.args[0].full_url,tools.API)
 
     def test_launch_merge(self):

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""MiFi 网络状态窗口（独立桌面窗口，Tkinter + Pillow；可打包进单文件 exe）。
+"""MiFiPilot 随航窗口（独立桌面窗口，Tkinter + Pillow；可打包进单文件 exe）。
 
 桌面面板：浅灰画布、白色圆角卡片、分组开关、胶囊按钮与分段标签栏；
   - 窗口尺寸按屏幕工作区自适应并记住上次尺寸 / 位置 / 页签；图表带坐标轴刻度与时间刻度
@@ -1844,9 +1844,9 @@ class PanelApp:
         left.pack(side="left")
         self._brand = ImageTk.PhotoImage(Image.open(watch.RESOURCE_DIR / "shortcut.png").resize((sp(42),sp(42)), Image.Resampling.LANCZOS),master=self.root)
         tk.Label(left,image=self._brand,bg=BG,bd=0).pack(side="left",padx=(0,12))
-        self._label(left, "MiFi 网络状态", size=17, bold=True, fg=TEXT, bg=BG).pack(anchor="w")
+        self._label(left, "MiFiPilot 随航", size=17, bold=True, fg=TEXT, bg=BG).pack(anchor="w")
         self._label(
-            left, "网络监控与设备管理",
+            left, "网络监控与设备管理 · v1.3.0",
             size=10, fg=MUTED, bg=BG,
         ).pack(anchor="w", pady=(1, 0))
         right = tk.Frame(top, bg=BG)
@@ -2793,7 +2793,7 @@ class PanelApp:
     # ------------------------------------------------------------ 日志 / 归档 / 导出
     def export_log_csv(self, date="all", parent=None):
         from tkinter import filedialog
-        fname = f"mifi-log-{date}.csv" if (date and date != "all") else "mifi-log-all.csv"
+        fname = f"MiFiPilot-log-{date}.csv" if (date and date != "all") else "MiFiPilot-log-all.csv"
         path = filedialog.asksaveasfilename(parent=parent or self.root, title="导出检测记录 CSV",
                                              defaultextension=".csv", initialfile=fname,
                                              filetypes=[("CSV 文件", "*.csv")])
@@ -2818,7 +2818,7 @@ class PanelApp:
     def export_events_csv(self):
         from tkinter import filedialog
         path = filedialog.asksaveasfilename(parent=self.root, title="导出事件 CSV",
-                                             defaultextension=".csv", initialfile="mifi-events.csv",
+                                             defaultextension=".csv", initialfile="MiFiPilot-events.csv",
                                              filetypes=[("CSV 文件", "*.csv")])
         if not path:
             return

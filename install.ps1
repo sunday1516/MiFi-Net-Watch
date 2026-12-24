@@ -114,7 +114,7 @@ Set-ItemProperty -Path $runKey -Name 'MiFiNetWatch' -Value $value
 
 # 在“开始”菜单（当前用户）创建快捷方式，便于程序未运行时手动启动
 $shortcutDir = [Environment]::GetFolderPath('Programs')
-$shortcutPath = Join-Path $shortcutDir 'MiFi 网络状态.lnk'
+$shortcutPath = Join-Path $shortcutDir 'MiFiPilot 随航.lnk'
 $iconPath = Join-Path $dir 'shortcut.ico'
 try {
     $ws = New-Object -ComObject WScript.Shell
@@ -123,7 +123,7 @@ try {
     $lnk.Arguments = '"' + $tray + '"'
     $lnk.WorkingDirectory = $dir
     $lnk.WindowStyle = 7
-    $lnk.Description = 'MiFi 随身 WiFi 网络状态监控（托盘图标）'
+    $lnk.Description = 'MiFiPilot 随航 · 随身 WiFi 网络监控（托盘图标）'
     if (Test-Path -LiteralPath $iconPath) { $lnk.IconLocation = $iconPath + ',0' }
     $lnk.Save()
     Write-Output "Start Menu shortcut: $shortcutPath"

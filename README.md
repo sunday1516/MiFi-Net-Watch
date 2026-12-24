@@ -1,8 +1,10 @@
-# MiFi Net Watch For 上赞 SZ50 Air · 随身 WiFi 网络监控
+# MiFiPilot 随航 · 随身 WiFi 网络监控
+
+原名 MiFi Net Watch，适配上赞 SZ50 Air。
 
 在 Windows 托盘查看当前公网出口运营商。连接兼容的随身 WiFi 后，还能查看信号、流量和电量，手动切卡，或让程序在出口偏离目标时自动切回。
 
-**[下载 Windows v1.2.7](https://github.com/sunday1516/MiFi-Net-Watch/releases/download/v1.2.7/mifi-net-watch-v1.2.7-windows.zip)** · **[下载最新版本](https://github.com/sunday1516/MiFi-Net-Watch/releases/latest)** · Windows 10 / 11 x64 · EXE 版无需安装 Python
+**Windows v1.3.0** · **[下载最新版本](https://github.com/sunday1516/MiFi-Net-Watch/releases/latest)** · Windows 10 / 11 x64 · EXE 版无需安装 Python
 
 > [!IMPORTANT]
 > **首次启动时「自动锁定运营商」默认关闭。** 需要查看出口时，右键托盘点击「立即检测」。开启自动锁定后，程序可能切换设备卡，使共用这台随身 WiFi 的设备短暂断网。
@@ -13,9 +15,9 @@
 
 ## 快速开始
 
-1. 在 Release 页的 **Assets** 中下载文件名以 `-all.zip` 结尾的附件。GitHub 自动生成的 Source code 压缩包不含 EXE。
-2. 将 `MiFiNetWatch.exe` 解压到当前用户可写的独立目录。v1.2.7 的 EXE 未签名。运行前请核对下载来源和校验值，有疑问时可先审阅源码并自行构建。
-3. 双击 `MiFiNetWatch.exe`，在任务栏右侧的托盘或折叠区找到图标。左键打开状态窗口（独立桌面窗口，无需浏览器），右键可立即检测、选择运营商、打开游戏模式或退出程序。
+1. 在 Release 页的 **Assets** 中下载 Windows 版附件 `MiFiPilot-v1.3.0-Windows.zip`。GitHub 自动生成的 Source code 压缩包不含 EXE。
+2. 将 `MiFiPilot.exe` 解压到当前用户可写的独立目录。v1.3.0 的 EXE 未签名。运行前请核对下载来源和校验值，有疑问时可先审阅源码并自行构建。
+3. 双击 `MiFiPilot.exe`，在任务栏右侧的托盘或折叠区找到图标。左键打开状态窗口（独立桌面窗口，无需浏览器），右键可立即检测、选择运营商、打开游戏模式或退出程序。
 4. 需要自动切卡时，先在窗口选择目标运营商（初始为中国移动），再打开「自动锁定运营商」。从托盘的自动锁定子菜单选择运营商会直接开启锁定。按需另行开启「开机自启」。
 
 ### 选择工作方式
@@ -99,7 +101,9 @@ EXE 版默认在程序所在目录保存数据。目录不可写时，改用 `%L
 
 ## 更新与卸载
 
-- **更新 EXE**时先退出托盘，再替换原位置的 EXE。需要保留设置和历史记录时，请保留数据文件。
+- **从 v1.2.x 升级**时先右键托盘退出旧版，将 MiFiPilot.exe 放进原 MiFiNetWatch.exe 所在目录，再启动新程序。保留原数据文件，无需复制或重置。确认设置与记录正常后，可移除旧 EXE。
+- 若原先启用了同目录旧 EXE 的标准开机自启项，新版首次启动会更新其路径。自定义启动命令需自行修改。旧快捷方式请改指向 MiFiPilot.exe，或右键托盘选择「创建开始菜单快捷方式」。
+- **后续升级**时退出托盘，再替换 MiFiPilot.exe，保留数据文件。
 - **卸载 EXE**时先取消开机自启，再退出程序、删除 EXE 和已创建的开始菜单快捷方式。按需清理数据目录。
 
 ## 从源码运行或构建
@@ -120,13 +124,18 @@ python -m pip install pyinstaller Pillow
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build_exe.ps1
 ```
 
-输出文件为 `dist\MiFiNetWatch.exe`。构建脚本会显示文件大小及 SHA-256。
+输出文件为 `dist\MiFiPilot.exe`。构建脚本会显示文件大小及 SHA-256。
 
 ## 许可与声明
 
 本项目采用 [MIT 许可证](LICENSE)，与设备厂商及运营商无隶属关系。运营商标识归各自权利人所有。
 
 ## 版本日志
+
+### v1.3.0（Windows）
+
+- 启用中英文名 MiFiPilot 随航，统一窗口、托盘、快捷方式、反馈包和导出文件名称。
+- 主程序更名为 MiFiPilot.exe。同目录升级时沿用原有设置和记录，并迁移旧版标准自启项。
 
 ### v1.2.7（Windows）
 

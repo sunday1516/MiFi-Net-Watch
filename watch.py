@@ -509,7 +509,7 @@ def tray_command() -> list:
 
 
 PANEL_SHOW = "Local\\MiFiNetWatchPanelShow"
-PANEL_TITLE = "MiFi 网络状态"
+PANEL_TITLE = "MiFiPilot 随航"
 
 
 def wake_panel():
@@ -563,6 +563,22 @@ def launch_detached(cmd: list):
         stderr=subprocess.DEVNULL,
         close_fds=True,
     )
+
+
+def migrate_legacy_autostart():
+    """仅迁移同目录的旧版 EXE 自启项。保留未开启、其他路径及自定义命令。"""
+    exe = Path(sys.executable)
+    if not is_frozen() or exe.name.lower() != "mifipilot.exe":
+        return
+    legacy = str(exe.with_name("MiFiNetWatch.exe")).casefold()
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, AUTOSTART_KEY, 0,
+                            winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE) as k:
+            value, kind = winreg.QueryValueEx(k, AUTOSTART_NAME)
+            if kind == winreg.REG_SZ and value.strip().casefold() in (legacy, f'"{legacy}"'):
+                winreg.SetValueEx(k, AUTOSTART_NAME, 0, winreg.REG_SZ, f'"{exe}"')
+    except OSError:
+        pass
 
 
 def get_autostart() -> bool:

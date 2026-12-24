@@ -16,7 +16,7 @@ if (Get-ItemProperty -Path $runKey -Name 'MiFiNetWatch' -ErrorAction SilentlyCon
 }
 
 # 删除“开始”菜单快捷方式
-$shortcutPath = Join-Path ([Environment]::GetFolderPath('Programs')) 'MiFi 网络状态.lnk'
+$shortcutPath = Join-Path ([Environment]::GetFolderPath('Programs')) 'MiFiPilot 随航.lnk'
 if (Test-Path -LiteralPath $shortcutPath) {
     Remove-Item -LiteralPath $shortcutPath -Force
     Write-Output "Removed Start Menu shortcut: $shortcutPath"

@@ -7,7 +7,7 @@ $py = (Get-Command python -ErrorAction SilentlyContinue).Source
 if (-not $py) { $py = (Get-Command py -ErrorAction SilentlyContinue).Source }
 if (-not $py) { throw '未找到 python，请先安装 Python 3.9+ 并加入 PATH' }
 
-& $py -m PyInstaller --noconfirm --clean --onefile --windowed --exclude-module numpy --exclude-module PIL.AvifImagePlugin --exclude-module PIL.WebPImagePlugin --name MiFiNetWatch `
+& $py -m PyInstaller --noconfirm --clean --onefile --windowed --exclude-module numpy --exclude-module PIL.AvifImagePlugin --exclude-module PIL.WebPImagePlugin --name MiFiPilot `
     --icon (Join-Path $root 'shortcut.ico') `
     --version-file (Join-Path $root 'version_info.txt') `
     --add-data "$root\icons;icons" `
@@ -19,8 +19,8 @@ if (-not $py) { throw '未找到 python，请先安装 Python 3.9+ 并加入 PAT
     (Join-Path $root 'app.py')
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller 构建失败（exit $LASTEXITCODE）" }
 
-$exe = Join-Path $root 'dist\MiFiNetWatch.exe'
-if (-not (Test-Path $exe)) { throw '未找到构建产物 dist\MiFiNetWatch.exe' }
+$exe = Join-Path $root 'dist\MiFiPilot.exe'
+if (-not (Test-Path $exe)) { throw '未找到构建产物 dist\MiFiPilot.exe' }
 $hash = (Get-FileHash $exe -Algorithm SHA256).Hash
 $size = [math]::Round((Get-Item $exe).Length / 1MB, 2)
 Write-Host "构建完成：$exe（${size} MB）"

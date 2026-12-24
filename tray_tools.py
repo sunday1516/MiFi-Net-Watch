@@ -10,7 +10,7 @@ from pathlib import Path
 
 import watch
 
-VERSION = "1.2.7"
+VERSION = "1.3.0"
 PROJECT = "sunday1516/MiFi-Net-Watch"
 RELEASES = f"https://github.com/{PROJECT}/releases"
 API = f"https://api.github.com/repos/{PROJECT}/releases?per_page=30"
@@ -49,7 +49,7 @@ def latest_windows(items):
 
 def check_update():
     request = urllib.request.Request(API, headers={
-        "User-Agent": "MiFiNetWatch-Windows", "Accept": "application/vnd.github+json"})
+        "User-Agent": "MiFiPilot-Windows", "Accept": "application/vnd.github+json"})
     with urllib.request.urlopen(request, timeout=10) as response:
         raw = response.read(2_000_001)
     if len(raw) > 2_000_000:
@@ -196,7 +196,7 @@ def diagnostic_files(base):
     result = {name: json.dumps(data, ensure_ascii=False, indent=2) for name, data in files.items()}
     result["watch.redacted.log"] = "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in logs)
     result["README.txt"] = (
-        "MiFi Net Watch 反馈包 · 仅在本机生成，未上传。\n"
+        "MiFiPilot 随航 反馈包 · 仅在本机生成，未上传。\n"
         "发送前请检查内容，并补充问题发生时间、操作步骤、预期和实际结果。\n"
         "包含版本、部分选项、网络状态、设备与延迟摘要、最近事件和最多 500 条脱敏日志。\n"
         "保留时间和运营商类别。原始日志、网络地址、设备标识、地名和文件路径均未打包。\n"

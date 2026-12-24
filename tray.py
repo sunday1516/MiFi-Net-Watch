@@ -574,7 +574,7 @@ tray_added = False
 icon_handles = {}          # cls -> HICON
 current_icon = None        # 当前显示的 HICON
 state_lock = threading.Lock()
-last_result = {"cls": "unknown", "tip": "MiFi 网络：正在检测…"}
+last_result = {"cls": "unknown", "tip": "MiFiPilot 随航 · 正在检测…"}
 last_status = "unknown"    # 最近一次巡检结论：mobile / non-mobile / unknown
 last_verdict = None        # 最近一次完整 verdict（用于暂停巡检后恢复图标提示）
 last_dev_trigger = 0.0     # 设备探针最近一次触发完整检测的时间戳
@@ -728,21 +728,21 @@ def _tip_text(verdict, ts: str, settings=None, health_note: str = "", normal: bo
         if normal:
             base = "普通网络（未连接随身 WiFi）：点击「立即检测」查看出口"
         else:
-            base = "MiFi 网络：点击「立即检测」查看出口"
+            base = "MiFiPilot 随航 · 点击「立即检测」查看出口"
     elif verdict is None:
         if normal:
             base = f"普通网络（未连接随身 WiFi）：查询失败（{ts[11:16]}）"
         else:
-            base = f"MiFi 网络：查询失败（{ts[11:16]}）"
+            base = f"MiFiPilot 随航 · 查询失败（{ts[11:16]}）"
     elif is_vpn:
         if normal:
             base = f"普通网络（未连接随身 WiFi）｜VPN/代理出口 · 已跳过判定（{ts[11:16]} 检测）"
         else:
-            base = f"MiFi 网络：VPN/代理出口 · 已跳过判定（{ts[11:16]} 检测）"
+            base = f"MiFiPilot 随航 · VPN/代理出口 · 已跳过判定（{ts[11:16]} 检测）"
     elif normal:
         base = f"普通网络（未连接随身 WiFi）：{verdict.get('carrier') or '未知'}（{ts[11:16]} 检测）"
     else:
-        base = f"MiFi 网络：{verdict.get('carrier') or '未知'}（{ts[11:16]} 检测）"
+        base = f"MiFiPilot 随航 · {verdict.get('carrier') or '未知'}（{ts[11:16]} 检测）"
     if settings:
         spec = watch.lock_target_spec(settings)
         mt = settings.get("manual_target")
@@ -1002,7 +1002,7 @@ def _choose_zip():
     dialog = ctypes.WinDLL("comdlg32")
     dialog.GetSaveFileNameW.argtypes = [ctypes.POINTER(OPENFILENAMEW)]
     dialog.GetSaveFileNameW.restype = wt.BOOL
-    buf = ctypes.create_unicode_buffer(f"MiFi-Feedback-{datetime.now():%Y%m%d-%H%M%S}.zip", 32768)
+    buf = ctypes.create_unicode_buffer(f"MiFiPilot-Feedback-{datetime.now():%Y%m%d-%H%M%S}.zip", 32768)
     ofn = OPENFILENAMEW()
     ofn.lStructSize = ctypes.sizeof(ofn)
     ofn.hwndOwner = hwnd
@@ -1076,12 +1076,12 @@ def _start_tool(cmd):
 
 
 def create_start_menu_shortcut() -> tuple:
-    """创建开始菜单快捷方式「MiFi 网络状态」（当前用户，无需管理员权限）；返回 (是否成功, 路径/说明)。"""
+    """创建开始菜单快捷方式「MiFiPilot 随航」（当前用户，无需管理员权限）；返回 (是否成功, 路径/说明)。"""
     lnk_dir = os.path.join(
         os.environ.get("APPDATA") or str(BASE_DIR),
         "Microsoft", "Windows", "Start Menu", "Programs",
     )
-    lnk_path = os.path.join(lnk_dir, "MiFi 网络状态.lnk")
+    lnk_path = os.path.join(lnk_dir, "MiFiPilot 随航.lnk")
     try:
         os.makedirs(lnk_dir, exist_ok=True)
         if watch.is_frozen():
@@ -1100,7 +1100,7 @@ def create_start_menu_shortcut() -> tuple:
             "$s.Arguments = $env:MIFI_ARGS; "
             "$s.WorkingDirectory = $env:MIFI_WORKDIR; "
             "$s.WindowStyle = 7; "
-            "$s.Description = 'MiFi 网络状态监控'; "
+            "$s.Description = 'MiFiPilot 随航 · 随身 WiFi 网络监控'; "
             "$s.IconLocation = $env:MIFI_ICON; "
             "$s.Save()"
         )
@@ -1282,7 +1282,7 @@ def _confirm_switch(target: str) -> bool:
     )
     # MB_YESNO(0x4) | MB_ICONQUESTION(0x20) | MB_DEFBUTTON2(0x100)
     try:
-        return user32.MessageBoxW(hwnd, text, "MiFi 网络状态 - 确认切换", 0x124) == 6
+        return user32.MessageBoxW(hwnd, text, "MiFiPilot 随航 - 确认切换", 0x124) == 6
     except Exception:
         return False
 
@@ -1361,7 +1361,7 @@ def _popup_menu():
         ok, info = create_start_menu_shortcut()
         msg = ("已创建开始菜单快捷方式：\n" + info) if ok else ("创建快捷方式失败：\n" + info)
         try:
-            user32.MessageBoxW(hwnd, msg, "MiFi 网络状态", 0x40)  # MB_OK | MB_ICONINFORMATION
+            user32.MessageBoxW(hwnd, msg, "MiFiPilot 随航", 0x40)  # MB_OK | MB_ICONINFORMATION
         except Exception:
             pass
     elif cmd in _jobs:
@@ -1439,6 +1439,7 @@ def main() -> int:
     if mutex and ctypes.get_last_error() == 183:
         return 0
 
+    watch.migrate_legacy_autostart()
     hinst = kernel32.GetModuleHandleW(None)
     WM_TASKBAR_CREATED = user32.RegisterWindowMessageW("TaskbarCreated")
 
@@ -1468,10 +1469,10 @@ def main() -> int:
     cmd_event = events
 
     icon = get_icon("unknown")
-    tray_add(icon, "MiFi 网络：正在启动…")
+    tray_add(icon, "MiFiPilot 随航 · 正在启动…")
     with state_lock:
         _spinner["active"] = True
-        _spinner["tip"] = "MiFi 网络：正在启动…"
+        _spinner["tip"] = "MiFiPilot 随航 · 正在启动…"
         _spinner["idx"] = 0
 
     threading.Thread(target=spinner_worker, daemon=True, name="mifi-spinner").start()
