@@ -22,3 +22,7 @@ build/
 *.spec
 *.zip
 ui_prefs.json
+
+MiFiPilot*.exe
+MiFiPilot-*.csv
+.MiFiPilot-update-*/

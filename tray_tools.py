@@ -10,7 +10,7 @@ from pathlib import Path
 
 import watch
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 PROJECT = "sunday1516/MiFi-Net-Watch"
 RELEASES = f"https://github.com/{PROJECT}/releases"
 API = f"https://api.github.com/repos/{PROJECT}/releases?per_page=30"
@@ -47,14 +47,18 @@ def latest_windows(items):
     return max(versions)[1]
 
 
-def check_update():
+def fetch_releases():
     request = urllib.request.Request(API, headers={
         "User-Agent": "MiFiPilot-Windows", "Accept": "application/vnd.github+json"})
     with urllib.request.urlopen(request, timeout=10) as response:
         raw = response.read(2_000_001)
     if len(raw) > 2_000_000:
         raise ValueError("发行列表过大")
-    return latest_windows(json.loads(raw))
+    return json.loads(raw)
+
+
+def check_update():
+    return latest_windows(fetch_releases())
 
 
 def _read(path, limit, tail=False):

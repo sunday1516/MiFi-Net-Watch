@@ -33,7 +33,7 @@ class SupportTests(unittest.TestCase):
                     write.assert_not_called()
 
     def test_brand_update(self):
-        self.assertEqual(tools.VERSION, "1.3.0")
+        self.assertEqual(tools.VERSION, "1.4.0")
         self.assertEqual(tools.latest_windows([release("v1.3.0", "MiFiPilot-v1.3.0-Windows.zip")]), "v1.3.0")
 
     def test_privacy(self):
@@ -117,22 +117,11 @@ class SupportTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             tools.latest_windows([release("v3.1.0","app.apk")])
 
-    def test_no_unrequested_open(self):
-        with patch.object(tray.user32, "MessageBoxW",return_value=7), patch.object(tray.os, "startfile") as start:
-            for response in ["v1.2.0","v1.3.0","v1.3.1"]:
-                with patch.object(tools,"check_update",return_value=response):
-                    tray._update()
-            with patch.object(tools,"check_update",side_effect=TimeoutError()):
-                tray._update()
-            start.assert_not_called()
-
-    def test_update_link(self):
-        with patch.object(tray.user32,"MessageBoxW",return_value=6),patch.object(tray.os,"startfile") as start, \
-             patch.object(tools.urllib.request,"urlopen") as get:
-            get.return_value.__enter__.return_value.read.return_value=json.dumps([release("v1.3.1")]).encode()
+    def test_update_in_app(self):
+        with patch.object(tray.updater, "launch") as launch, patch.object(tray.os, "startfile") as start:
             tray._update()
-            start.assert_called_once_with(tools.RELEASES+"/tag/v1.3.1")
-            self.assertEqual(get.call_args.args[0].full_url,tools.API)
+            launch.assert_called_once()
+            start.assert_not_called()
 
     def test_launch_merge(self):
         with patch.object(tray,"_last_open",-1), patch.object(tray,"_panel_process",None), \

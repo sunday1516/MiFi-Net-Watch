@@ -1846,7 +1846,7 @@ class PanelApp:
         tk.Label(left,image=self._brand,bg=BG,bd=0).pack(side="left",padx=(0,12))
         self._label(left, "MiFiPilot 随航", size=17, bold=True, fg=TEXT, bg=BG).pack(anchor="w")
         self._label(
-            left, "网络监控与设备管理 · v1.3.0",
+            left, "网络监控与设备管理 · v1.4.0",
             size=10, fg=MUTED, bg=BG,
         ).pack(anchor="w", pady=(1, 0))
         right = tk.Frame(top, bg=BG)
@@ -2021,7 +2021,16 @@ class PanelApp:
         for i, key in enumerate(("出口 IP", "识别信息", "上次检测", "下次自动检测")):
             cell = tk.Frame(meta, bg=CARD)
             cell.grid(row=0, column=i, sticky="nw", padx=(0, 10))
-            self._label(cell, key, size=9, fg=FAINT, bg=CARD).pack(anchor="w")
+            if key == "出口 IP":
+                header = tk.Frame(cell, bg=CARD)
+                header.pack(anchor="w")
+                self._label(header,key,size=9,fg=FAINT,bg=CARD).pack(side="left")
+                link = self._label(header,"纯净度检测",size=9,fg=PRIMARY,bg=CARD,cursor="hand2",takefocus=1)
+                link.pack(side="left",padx=(10,0))
+                for event in ("<Button-1>", "<Return>", "<space>"):
+                    link.bind(event, lambda _e: self.show_ip_risk())
+            else:
+                self._label(cell, key, size=9, fg=FAINT, bg=CARD).pack(anchor="w")
             val = self._label(cell, "—", size=10 if i == 1 else 11, bold=(i != 1),
                               fg="#3a3a3c" if i == 1 else TEXT, bg=CARD,
                               wraplength=300 if i == 1 else 250)
@@ -2876,6 +2885,98 @@ class PanelApp:
         except Exception:
             pass
         win.bind("<Escape>", lambda _e: win.destroy())
+
+    def show_ip_risk(self):
+        import ip_risk
+        win = tk.Toplevel(self.root)
+        win.withdraw()
+        win.title("IP 纯净度检测 · MiFiPilot")
+        win.configure(bg=CARD)
+        win.resizable(False, False)
+        box = tk.Frame(win, bg=CARD)
+        box.pack(fill="both", expand=True, padx=24, pady=20)
+        def line(text, size=10, color=MUTED, bold=False):
+            widget = self._label(box, text, size=size, fg=color, bold=bold, bg=CARD,
+                                 wraplength=450, justify="left", anchor="w")
+            widget.pack(fill="x", pady=(0, 8))
+            return widget
+        line("IP 纯净度检测", 16, TEXT, True)
+        line("选择要检测的出口。ProxyCheck 会看到请求来源，选择上次出口时还会提交该 IP。结果仅在本窗口显示。", 10)
+        saved = ip_risk.public_ip(((self.latest or {}).get("state") or {}).get("ip"))
+        selected = tk.StringVar(win, value="")
+        radios = []
+        for value, text in [("", "本次访问 ProxyCheck 的出口（跟随系统代理设置）"),
+                            (saved, "上次检测的出口  " + saved)]:
+            if not value and radios:
+                break
+            radio = tk.Radiobutton(box, text=text, font=(self.family,10), value=value, variable=selected,
+                                   bg=CARD, fg=TEXT, activebackground=CARD, anchor="w", highlightthickness=0)
+            radio.pack(fill="x", pady=2)
+            radios.append(radio)
+        tk.Frame(box, height=1, bg=BORDER).pack(fill="x", pady=14)
+        score_label = line("等待检测", 15, TEXT, True)
+        meter = tk.Canvas(box, height=sp(7), width=sp(450), bg=SUB_BG, highlightthickness=0)
+        meter.pack(fill="x", pady=(0,12))
+        info = line("服务商风险分为 0–100，分数越低风险越低。")
+        tip = line("分流、浏览器专用代理或 PAC 可能让不同请求使用不同出口。", 9, FAINT)
+        bottom = tk.Frame(box,bg=CARD)
+        bottom.pack(fill="x",pady=(8,0))
+        def size_dialog():
+            win.update_idletasks()
+            self._place_dialog(win, max(sp(510), win.winfo_reqwidth()), win.winfo_reqheight())
+        def reset():
+            meter.delete("all")
+            score_label.configure(text="等待检测", fg=TEXT)
+            info.configure(text="服务商风险分为 0–100，分数越低风险越低。")
+            tip.configure(text="分流、浏览器专用代理或 PAC 可能让不同请求使用不同出口。")
+            size_dialog()
+        def done(result, error):
+            if not win.winfo_exists():
+                return
+            btn.configure(state="normal",text="重新检测")
+            for r in radios:
+                r.configure(state="normal")
+            if error:
+                score_label.configure(text="本次未取得评分",fg=ORANGE)
+                info.configure(text=error)
+                tip.configure(text="检测失败不会影响网络判定或自动切卡。")
+            else:
+                ip, score, tags = result
+                color = GREEN if score <= 25 else ORANGE if score <= 50 else RED
+                score_label.configure(text=f"风险分  {score} / 100",fg=color)
+                meter.create_rectangle(0,0,meter.winfo_width()*score/100,sp(7),fill=color,outline="")
+                info.configure(text=f"{ip}   ·   " + (" / ".join(tags) if tags else "未返回所列风险标签"))
+                mismatch = saved and saved != ip
+                tip.configure(text=("本次出口与上次检测不同，可能存在分流。 " if mismatch else "") +
+                              "分数越低风险越低。此结果仅供参考，无法保证网站放行。")
+            size_dialog()
+        def check():
+            ip = selected.get()
+            for r in radios:
+                r.configure(state="disabled")
+            btn.configure(state="disabled", text="检测中…")
+            meter.delete("all")
+            score_label.configure(text="正在查询 ProxyCheck…", fg=PRIMARY)
+            info.configure(text=ip or "使用本次请求出口")
+            tip.configure(text="本次查询不会改变代理或切卡设置。")
+            def work():
+                try:
+                    result = ip_risk.query(ip)
+                except ip_risk.Unavailable as exc:
+                    self.post(lambda error=str(exc): done(None,error))
+                except Exception:
+                    self.post(lambda: done(None,"服务暂时不可用，请稍后重试。"))
+                else:
+                    self.post(lambda: done(result,""))
+            self.run_bg(work)
+        for r in radios:
+            r.configure(command=reset)
+        btn = self._button(bottom,"开始检测",check,kind="primary",width=120)
+        btn.pack(side="right")
+        self._button(bottom,"关闭",win.destroy).pack(side="right",padx=(0,10))
+        size_dialog()
+        win.deiconify()
+        self._show_modal(win)
 
     def show_log(self, date=None):
         tk, ttk = self.tk, self.ttk

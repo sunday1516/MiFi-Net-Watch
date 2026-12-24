@@ -32,6 +32,7 @@ from datetime import datetime
 
 import watch
 import tray_tools
+import updater
 
 BASE_DIR = watch.BASE_DIR
 if str(BASE_DIR) not in sys.path:
@@ -57,6 +58,7 @@ GAME_SCAN_PERIOD = 8       # 自动检测运行中游戏的间隔（秒）
 
 WM_APP_TRAY = 0x8000
 WM_APP_DONE = 0x8001
+WM_APP_INSTALL = 0x8002
 WM_LBUTTONUP = 0x0202
 WM_LBUTTONDBLCLK = 0x0203
 WM_RBUTTONUP = 0x0205
@@ -1034,25 +1036,17 @@ def _feedback():
         os.startfile(os.path.dirname(path))
 
 
+_install_pending = threading.Event()
+
+
 def _update():
+    def stop_for_install():
+        _install_pending.set()
+        user32.PostMessageW(hwnd, WM_APP_INSTALL, 0, 0)
     try:
-        tag = tray_tools.check_update()
-    except Exception as exc:
-        rate = getattr(exc, "code", None) in (403, 429)
-        why = "GitHub 暂时限制了请求，请稍后再试。" if rate else "暂时无法获取 Windows 版本信息，请检查网络后重试。"
-        if user32.MessageBoxW(None, why + "\n\n打开 GitHub 发行页面手动查看吗？",
-                             "检查更新", 0x30 | 0x04 | 0x100) == 6:
-            os.startfile(tray_tools.RELEASES)
-        return
-    current = tray_tools.version_key(tray_tools.VERSION)
-    latest = tray_tools.version_key(tag)
-    info = f"当前版本    v{tray_tools.VERSION}\n最新 Windows 正式版    {tag}"
-    if latest > current:
-        if user32.MessageBoxW(None, info + "\n\n打开 GitHub 发行页面下载新版本吗？\n更新前请退出托盘，保留原数据文件。",
-                              "发现新版本", 0x40 | 0x04) == 6:
-            os.startfile(tray_tools.RELEASES + "/tag/" + tag)
-    else:
-        user32.MessageBoxW(None, info + "\n\n目前没有更新的 Windows 正式版。", "检查更新", 0x40)
+        updater.launch(stop_for_install)
+    except updater.UpdateError as exc:
+        user32.MessageBoxW(None, str(exc), "MiFiPilot · 检查更新", 0x30)
 
 
 _jobs = {11: threading.Lock(), 12: threading.Lock()}
@@ -1068,7 +1062,7 @@ def _start_tool(cmd):
             (_feedback if cmd == 11 else _update)()
         except Exception as exc:
             watch.append_log(f"{datetime.now():%Y-%m-%d %H:%M:%S} [ERROR] tray: {type(exc).__name__}")
-            message = "请检查保存位置、文件占用和写入权限。" if cmd == 11 else "请检查默认浏览器设置。"
+            message = "请检查保存位置、文件占用和写入权限。" if cmd == 11 else "无法启动更新程序，请检查程序目录权限和磁盘空间。"
             user32.MessageBoxW(None, message, "操作未完成", 0x30)
         finally:
             lock.release()
@@ -1389,6 +1383,10 @@ def quit_app():
 
 
 def wnd_proc(h, msg, wparam, lparam):
+    if msg == WM_APP_INSTALL:
+        if _install_pending.is_set():
+            quit_app()
+        return 0
     if msg == WM_APP_DONE:
         with state_lock:
             cls = last_result["cls"]
@@ -1470,6 +1468,8 @@ def main() -> int:
 
     icon = get_icon("unknown")
     tray_add(icon, "MiFiPilot 随航 · 正在启动…")
+    if not tray_added and os.environ.get(updater.STAGE_VAR):
+        return 1
     with state_lock:
         _spinner["active"] = True
         _spinner["tip"] = "MiFiPilot 随航 · 正在启动…"
@@ -1479,6 +1479,7 @@ def main() -> int:
     threading.Thread(target=worker, args=(events,), daemon=True, name="mifi-worker").start()
     threading.Thread(target=game_watcher, daemon=True, name="mifi-game").start()
 
+    updater.notify_ready()
     msg = wt.MSG()
     while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
         user32.TranslateMessage(ctypes.byref(msg))

@@ -21,6 +21,8 @@ if ($LASTEXITCODE -ne 0) { throw "PyInstaller 构建失败（exit $LASTEXITCODE�
 
 $exe = Join-Path $root 'dist\MiFiPilot.exe'
 if (-not (Test-Path $exe)) { throw '未找到构建产物 dist\MiFiPilot.exe' }
+$setup = Join-Path $root 'dist\MiFiPilot-v1.4.0-Setup.exe'
+Copy-Item -LiteralPath $exe -Destination $setup -Force
 $hash = (Get-FileHash $exe -Algorithm SHA256).Hash
 $size = [math]::Round((Get-Item $exe).Length / 1MB, 2)
 Write-Host "构建完成：$exe（${size} MB）"
