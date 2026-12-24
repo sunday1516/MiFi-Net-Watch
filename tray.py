@@ -718,6 +718,8 @@ def _icon_cls(verdict, normal: bool = False):
     - VPN / 代理出口：纸飞机图标（透明底、白色机翼、蓝色中折）；
     - 启动中或出口查询失败：unknown（转圈动画）。
     """
+    if ((verdict or {}).get("vpn") or {}).get("system_proxy") == "unverified":
+        return "unknown"
     cls = (verdict or {}).get("cls") or "unknown"
     if cls not in ICON_SPEC:
         cls = "unknown"
@@ -736,6 +738,8 @@ def _tip_text(verdict, ts: str, settings=None, health_note: str = "", normal: bo
             base = f"普通网络（未连接随身 WiFi）：查询失败（{ts[11:16]}）"
         else:
             base = f"MiFiPilot 随航 · 查询失败（{ts[11:16]}）"
+    elif is_vpn and (verdict.get("vpn") or {}).get("system_proxy") == "unverified":
+        base = "MiFiPilot 随航 · 系统代理未验证，已暂停自动切卡"
     elif is_vpn:
         if normal:
             base = f"普通网络（未连接随身 WiFi）｜VPN/代理出口 · 已跳过判定（{ts[11:16]} 检测）"
@@ -792,7 +796,7 @@ def _saved_verdict_stub():
             "cls": "vpn",
             "is_mobile": False,
             "is_vpn": True,
-            "carrier": watch.CARRIER_NAMES["vpn"],
+            "carrier": st.get("carrier") or watch.CARRIER_NAMES["vpn"],
             "ip": st.get("ip") or "",
             "desc": st.get("desc") or "",
             "vpn": st.get("vpn") or {},
@@ -1479,6 +1483,10 @@ def main() -> int:
     threading.Thread(target=worker, args=(events,), daemon=True, name="mifi-worker").start()
     threading.Thread(target=game_watcher, daemon=True, name="mifi-game").start()
 
+    if (watch.is_frozen() and not os.environ.get(updater.STAGE_VAR)
+            and not watch.STATE_FILE.exists() and not watch.get_autostart()
+            and not (BASE_DIR / "ui_prefs.json").exists()):
+        open_panel()
     updater.notify_ready()
     msg = wt.MSG()
     while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:

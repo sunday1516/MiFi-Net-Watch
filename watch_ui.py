@@ -285,7 +285,8 @@ def parse_log_text(text: str, limit: int = None):
             mm = re.search(r"(?:^| )mode=(\w+)", rest)
             rm = re.search(r"(?:^| )reason=(.*)$", rest)
             rows.append({
-                "time": ts, "judge": "VPN/代理出口", "carrier": "VPN/代理出口", "ip": ip,
+                "time": ts, "judge": "系统代理未验证" if parts[0] == "系统代理未验证" else "VPN/代理出口",
+                "carrier": parts[0], "ip": ip,
                 "desc": desc, "action": am.group(1) if am else "",
                 "mode": mm.group(1) if mm else "", "reason": rm.group(1).strip() if rm else "",
             })
@@ -390,6 +391,10 @@ def live_device():
     _dev_cache["t"] = now
     _dev_cache["v"] = v
     return v
+
+
+def _proxy_changed(local, st):
+    return ("系统代理已启用" in local) != bool((st.get("vpn") or {}).get("system_proxy"))
 
 
 def build_state() -> dict:
@@ -1846,7 +1851,7 @@ class PanelApp:
         tk.Label(left,image=self._brand,bg=BG,bd=0).pack(side="left",padx=(0,12))
         self._label(left, "MiFiPilot 随航", size=17, bold=True, fg=TEXT, bg=BG).pack(anchor="w")
         self._label(
-            left, "网络监控与设备管理 · v1.4.0",
+            left, "网络监控与设备管理 · v1.4.1",
             size=10, fg=MUTED, bg=BG,
         ).pack(anchor="w", pady=(1, 0))
         right = tk.Frame(top, bg=BG)
@@ -3110,13 +3115,20 @@ class PanelApp:
             self.normal_bar.pack(fill="x", pady=(0, 8))
         if local or is_vpn:
             parts = [local] if local else []
-            if is_vpn:
+            proxy = (st.get("vpn") or {}).get("system_proxy")
+            if _proxy_changed(local, st):
+                parts.append("系统代理状态与上次记录不同，请重新检测出口")
+            elif proxy == "unverified":
+                parts.append("代理请求未成功，已暂停自动切卡，请检查代理客户端或代理规则")
+            elif proxy == "verified":
+                parts.append("已通过系统代理查到出口，分流时其他应用的出口可能不同。已跳过自动切卡")
+            elif is_vpn:
                 reasons = (st.get("vpn") or {}).get("reasons") or []
                 parts.append("上次检测为 VPN / 代理出口，已跳过自动切卡")
                 if reasons:
                     parts.append("，".join(reasons))
             else:
-                parts.append("本程序的公网查询不使用系统代理，分流时仍可能显示运营商")
+                parts.append("仅配置 PAC 或虚拟网卡在线时，实际查询可能仍走运营商网络")
             if not d.get("lock_enabled"):
                 parts.append("点击「立即检测」更新出口")
             self._bar_labels[self.vpn_bar].configure(text="  ·  ".join(parts))
@@ -3227,7 +3239,8 @@ class PanelApp:
             elif st.get("action") == "pending":
                 badge_text, badge_bg, badge_fg = "切换尚未生效", ST["warn"][0], ST["warn"][1]
             else:
-                badge_text, badge_bg, badge_fg = "VPN 出口 · 已跳过判定", ST["vpn"][0], ST["vpn"][1]
+                badge_text = "待确认 · 已暂停自动切卡" if (st.get("vpn") or {}).get("system_proxy") == "unverified" else "VPN/代理 · 已跳过判定"
+                badge_bg, badge_fg = ST["vpn"][0], ST["vpn"][1]
         elif st.get("action") == "switched":
             dot_cls = "ok"
             badge_text = ("已手动切换到" if st.get("mode") == "manual" else "已自动矫正到") + (st.get("carrier") or "")
@@ -3261,10 +3274,17 @@ class PanelApp:
         if not carrier or carrier == "未知":
             carrier = st.get("carrier") if not is_vpn else None
         _sync(self.switch_var,carrier or ("未知运营商" if st.get("time") else "待检测"))
-        self.carrier_lbl.configure(text=st.get("carrier") or ("未知" if st.get("time") else "—"))
+        local = d.get("local_network") or ""
+        changed = _proxy_changed(local, st)
+        headline = st.get("carrier") or ("未知" if st.get("time") else "—")
+        if changed:
+            headline = "系统代理已启用" if "系统代理已启用" in local else "系统代理已关闭"
+            dot_cls = "warn"
+            badge_text, badge_bg, badge_fg = "出口待检测", ST["warn"][0], ST["warn"][1]
+        self.carrier_lbl.configure(text=headline)
         self.badge_lbl.configure(text=badge_text, bg=badge_bg, fg=badge_fg, dot={"ok":GREEN,"warn":ORANGE,"vpn":INDIGO,"bad":RED}.get(dot_cls,"#94a6bc"))
-        self.meta_vals["出口 IP"].configure(text=st.get("ip") or "—")
-        desc_full = tidy_desc(st.get("desc") or "")
+        self.meta_vals["出口 IP"].configure(text="—" if changed else st.get("ip") or "—")
+        desc_full = "点击「立即检测」刷新出口" if changed else tidy_desc(st.get("desc") or "")
         self._hero_desc_full = desc_full
         cn, en = split_desc(desc_full)
         if cn and en:

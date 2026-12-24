@@ -29,11 +29,10 @@ def _log_error(tag: str, exc_text: str) -> None:
 def main() -> int:
     args = list(sys.argv[1:])
     if getattr(sys, "frozen", False):
-        from pathlib import Path
-        setup = Path(sys.executable).name.lower().endswith("-setup.exe")
-        if setup or args == ["--updater"]:
+        # 只有明确请求迁移时才查找旧程序，下载文件名不再决定启动模式。
+        if args in (["--upgrade"], ["--updater"]):
             import updater
-            updater.run_window(legacy=setup)
+            updater.run_window(legacy=args == ["--upgrade"])
             return 0
     if "--panel" in args:
         rest = [a for a in args if a != "--panel"]

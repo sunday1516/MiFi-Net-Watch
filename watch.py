@@ -23,6 +23,8 @@
 from __future__ import annotations
 
 import ctypes
+import http.client
+import urllib.parse
 import ctypes.wintypes as wt
 import json
 import msvcrt
@@ -802,8 +804,77 @@ def classify(desc: str):
     return "other", False
 
 
+def _proxy_endpoint(server):
+    """Windows 手动代理。只向支持 HTTPS 隧道的 HTTP 代理发请求。"""
+    entries = [x.strip() for x in server.split(";") if x.strip()]
+    if len(entries) == 1 and "=" not in entries[0]:
+        address = entries[0]
+    else:
+        mapping = {}
+        for item in entries:
+            key, sep, val = item.partition("=")
+            if sep:
+                mapping[key.strip().lower()] = val.strip()
+        address = mapping.get("https", "")
+    parsed = urllib.parse.urlsplit(address if "://" in address else "http://" + address)
+    if (parsed.scheme != "http" or not parsed.hostname or parsed.username is not None or
+            parsed.path not in ("", "/") or parsed.query or parsed.fragment or parsed.port == 0):
+        raise ValueError("unsupported proxy")
+    return parsed.hostname, parsed.port or 80
+
+
+def _proxy_ip(endpoint, site, timeout):
+    """仅经 CONNECT 查询，代理失败时禁止悄悄改用直连。"""
+    from ip_risk import public_ip
+    conn = http.client.HTTPSConnection(*endpoint, timeout=timeout)
+    try:
+        conn.set_tunnel(site, 443)
+        conn.request("GET", "/", headers={"Host": site, "User-Agent": UA, "Cache-Control": "no-cache"})
+        resp = conn.getresponse()
+        if resp.status != 200:
+            return ""
+        body = resp.read(2049)
+        if len(body) > 2048:
+            return ""
+        if site == "myip.ipip.net":
+            return public_ip((_parse_ipip(body) or {}).get("ip"))
+        return public_ip(body.decode("ascii").strip())
+    finally:
+        conn.close()
+
+
+def _proxy_sample(server, timeout):
+    sample = {"source": "Windows", "cls": "unknown", "known": False, "ip": "",
+              "system_proxy": "unverified", "desc": "系统代理未验证，请检查代理连接"}
+    try:
+        endpoint = _proxy_endpoint(server)
+    except (TypeError, ValueError):
+        sample["desc"] = "当前代理配置不支持 HTTPS 隧道检测"
+        return sample
+    attempted = False
+    for site in ("api.ipify.org", "myip.ipip.net"):
+        try:
+            if urllib.request.proxy_bypass_registry(site):
+                continue
+            attempted = True
+            ip = _proxy_ip(endpoint, site, timeout)
+            if ip:
+                sample.update(ip=ip, system_proxy="verified", cls="vpn", source=site,
+                              desc="系统代理已验证 · " + site)
+                return sample
+        except (OSError, ValueError, http.client.HTTPException, re.error):
+            # 代理异常可能包含地址或认证信息，不保留原始异常。
+            continue
+    if not attempted:
+        sample["desc"] = "系统代理规则排除了出口检测站点"
+    return sample
+
+
 def collect(timeout: float = TIMEOUT):
-    """查询最多 3 个数据源；前两个结果冲突时才请求第三个。"""
+    """启用手动系统代理时验证其出口，否则使用原有多源检测。"""
+    server, _ = _proxy_config()
+    if server:
+        return [_proxy_sample(server, timeout)]
     results = []
 
     def add(name, url, parser):
@@ -972,8 +1043,8 @@ def _vpn_interfaces():
         return []
 
 
-def _proxy_mode():
-    """读取当前用户的代理开关。仅返回类别，不记录地址，也不访问 PAC。"""
+def _proxy_config():
+    """代理配置仅在内存中使用，不读取 PAC 内容。"""
     key = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as reg:
@@ -982,13 +1053,15 @@ def _proxy_mode():
                     return winreg.QueryValueEx(reg, name)[0]
                 except OSError:
                     return None
-            if value("ProxyEnable") == 1 and str(value("ProxyServer") or "").strip():
-                return "系统代理已启用"
-            if str(value("AutoConfigURL") or "").strip():
-                return "已配置 PAC"
+            server = str(value("ProxyServer") or "").strip() if value("ProxyEnable") == 1 else ""
+            return server, bool(str(value("AutoConfigURL") or "").strip())
     except OSError:
-        pass
-    return ""
+        return "", False
+
+
+def _proxy_mode():
+    server, pac = _proxy_config()
+    return "系统代理已启用" if server else ("已配置 PAC" if pac else "")
 
 
 def local_network_status():
@@ -1004,6 +1077,10 @@ def detect_vpn(results=None):
       2) 公网出口 IP 被标记为代理/数据中心，或归属地不在中国大陆
     运营商结果不能覆盖已命中的隧道路由。未命中时仍保留游戏加速器过滤。
     """
+    for sample in results or ():
+        if sample.get("system_proxy"):
+            return {"system_proxy": sample["system_proxy"], "reasons": [sample["desc"]],
+                    "ip": sample["ip"], "desc": sample["desc"]}
     interfaces = set(_vpn_interfaces())
     routed = [r for r in results or [] if r.get("interface") in interfaces]
     reasons = []
@@ -1075,7 +1152,7 @@ def vpn_verdict(vpn: dict, results=None, fallback: dict = None):
     return {
         "is_mobile": False,
         "is_vpn": True,
-        "carrier": CARRIER_NAMES["vpn"],
+        "carrier": ("系统代理未验证" if vpn.get("system_proxy") == "unverified" else CARRIER_NAMES["vpn"]),
         "cls": "vpn",
         "ip": ip,
         "desc": desc,
@@ -1336,7 +1413,7 @@ def wait_target_recheck(target, total: float = 70.0):
     start = time.time()
     dev = None
     last = None
-    vpn_info = detect_vpn(None)
+    vpn_info = None if _proxy_config()[0] else detect_vpn(None)
     while time.time() - start < total:
         time.sleep(2.5)
         d = device_info(timeout=3.0, attempts=1)
@@ -2112,11 +2189,13 @@ def record_latency(now_ts: float = None) -> dict:
 def _note_report(m: dict, verdict, outcome: str, mode: str, from_carrier: str, reason: str, ts: str, dev=None) -> None:
     flags = m["flags"]
     if verdict is not None and verdict.get("is_vpn"):
-        if not flags.get("last_vpn"):
+        pending = (verdict.get("vpn") or {}).get("system_proxy") == "unverified"
+        if not flags.get("last_vpn") or flags.get("proxy_pending") != pending:
             reasons = (verdict.get("vpn") or {}).get("reasons") or []
-            _event(m, "warn", "检测到 VPN/代理出口",
+            _event(m, "warn", "系统代理未验证" if pending else "检测到 VPN/代理出口",
                    "已跳过运营商判定与自动矫正" + ("：" + "；".join(reasons) if reasons else ""), ts)
         flags["last_vpn"] = True
+        flags["proxy_pending"] = pending
         flags["last_unknown"] = False
         if outcome == "switched":
             dinfo = dev or {}

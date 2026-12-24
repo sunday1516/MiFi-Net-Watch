@@ -1,20 +1,19 @@
 # MiFiPilot 随航 · 随身 WiFi 网络监控
 
-**Windows v1.4.0** · Windows 10 / 11 x64 · 免安装 · 无需 Python
+**Windows v1.4.1** · Windows 10 / 11 x64 · 免安装 · 无需 Python
 
 MiFiPilot 随航（原 MiFi Net Watch）在托盘显示公网出口运营商，记录延迟、流量和网络变化。连接上赞 SZ50 Air 后，还能查看电量、温度和已连接设备，手动切卡或自动锁定运营商。
 
-## 下载 v1.4.0
+## 下载 v1.4.1
 
-| 使用场景 | 文件 | 使用方法 |
-| --- | --- | --- |
-| 首次使用 | [Windows 完整包](https://github.com/sunday1516/MiFi-Net-Watch/releases/download/v1.4.0/MiFiPilot-v1.4.0-Windows.zip) | 解压到可写目录，运行 `MiFiPilot.exe` |
-| 已安装 v1.3.0 | [原位升级助手](https://github.com/sunday1516/MiFi-Net-Watch/releases/download/v1.4.0/MiFiPilot-v1.4.0-Setup.exe) | 直接运行，核对旧程序路径，按提示退出旧托盘一次。保留文件名末尾的 `-Setup.exe` |
-| 阅读代码或自行构建 | [源码包](https://github.com/sunday1516/MiFi-Net-Watch/releases/download/v1.4.0/MiFiPilot-v1.4.0-source.zip) | 不含 EXE，参见下方构建步骤 |
+| 使用场景 | 文件或操作 |
+| --- | --- |
+| 首次使用 | 将 `MiFiPilot.exe` 放进可写的独立文件夹，双击即可打开 |
+| 需要说明文件和许可证 | 解压 `MiFiPilot-v1.4.1-Windows.zip`，运行其中的 `MiFiPilot.exe` |
+| 已安装 v1.4.0 | 新版发布后右键托盘 → 检查更新 → 下载并更新。也可先退出托盘，再用新版 EXE 替换原文件 |
+| 开发者 | `MiFiPilot-v1.4.1-source.zip` 包含源码及测试，不含 EXE |
 
-**已安装 v1.4.0 的用户**以后可右键托盘选择「检查更新」，直接下载、安装并重启。v1.2.x 的迁移方法见「更新与卸载」。
-
-[查看本版发布说明与 SHA-256](https://github.com/sunday1516/MiFi-Net-Watch/releases/tag/v1.4.0) · [获取最新版本](https://github.com/sunday1516/MiFi-Net-Watch/releases/latest)
+[查看 GitHub 发行版本](https://github.com/sunday1516/MiFi-Net-Watch/releases)
 
 > [!IMPORTANT]
 > **首次启动时「自动锁定运营商」默认关闭。** 需要查看出口时，右键托盘点击「立即检测」。开启自动锁定后，程序可能切换设备卡，使共用这台随身 WiFi 的设备短暂断网。
@@ -25,9 +24,9 @@ MiFiPilot 随航（原 MiFi Net Watch）在托盘显示公网出口运营商，�
 
 ## 快速开始
 
-1. 在 Release 页的 **Assets** 中下载 Windows 版附件 `MiFiPilot-v1.4.0-Windows.zip`。GitHub 自动生成的 Source code 压缩包不含 EXE。
-2. 将 `MiFiPilot.exe` 解压到当前用户可写的独立目录。v1.4.0 的 EXE 未签名。运行前请核对下载来源和校验值，有疑问时可先审阅源码并自行构建。
-3. 双击 `MiFiPilot.exe`，在任务栏右侧的托盘或折叠区找到图标。左键打开状态窗口（独立桌面窗口，无需浏览器），右键可立即检测、选择运营商、打开游戏模式或退出程序。
+1. 选择单文件 EXE 或 Windows 完整包。GitHub 自动生成的 Source code 压缩包不含 EXE。
+2. 将 `MiFiPilot.exe` 保存在当前用户可写的独立目录。v1.4.1 未签名，运行前请核对来源和校验值。
+3. 双击启动。首次使用会打开状态面板。之后可在任务栏右侧的托盘或折叠区单击随航图标打开面板。
 4. 需要自动切卡时，先在窗口选择目标运营商（初始为中国移动），再打开「自动锁定运营商」。从托盘的自动锁定子菜单选择运营商会直接开启锁定。按需另行开启「开机自启」。
 
 ### 选择工作方式
@@ -78,10 +77,11 @@ MiFiPilot 随航（原 MiFi Net Watch）在托盘显示公网出口运营商，�
 
 ## VPN 与系统代理
 
-面板分别显示本机 VPN 网卡或代理状态，以及上次检测的公网出口。切换 VPN 后，若自动锁定已关闭，请点「立即检测」更新出口。
+切换代理后，若自动锁定已关闭，点击「立即检测」。无需为了检测代理而开启自动锁定。系统代理开关与上次检测状态不一致时，面板会提示重新检测，暂时隐藏旧 IP。
 
-- 查询目标的路由指向识别出的 VPN 网卡时，即使 IP 属于国内运营商，程序也会标记 VPN 并跳过自动切卡。
-- 只开启系统代理、配置 PAC 或使用分流规则时，查询仍可能走运营商网络。浏览器扩展可能只影响浏览器。下方设备卡片显示随身 WiFi 在用的卡，与电脑的公网出口分开显示。
+- **Windows 手动代理**开启时，程序通过支持 HTTPS CONNECT 的 HTTP 代理验证出口。成功后显示「VPN/代理出口」及该次请求的公网 IP，即使代理规则让该站点走国内线路，IP 也可能与直连相同。
+- **系统代理未验证**表示代理连接、站点访问或返回地址验证失败，或配置不受支持。程序不会改用直连查询冒充代理出口，本次暂停自动切卡。请检查客户端、端口及例外规则。仅 SOCKS、需要认证的代理和自动 PAC 脚本暂不支持主动验证。
+- **隧道模式**沿用网卡与查询目标路由判断。仅开启浏览器扩展、配置 PAC 或分流时，结果可能仍为运营商。下方设备卡片与手动切卡菜单显示随身 WiFi 在用卡，不受电脑代理影响。
 
 ### IP 纯净度检测
 
@@ -109,7 +109,8 @@ MiFiPilot 随航（原 MiFi Net Watch）在托盘显示公网出口运营商，�
 
 上述操作不附带反馈包、SIM 卡标识或设备列表。日常网络监测还会产生以下通信和本地处理。
 
-- **公网查询**会直接请求 ip-api.com 和 whois.pconline.com.cn，必要时请求 myip.ipip.net。服务方可见请求的出口 IP。查询代码不使用系统 HTTP 代理，ip-api.com 使用明文 HTTP。VPN 识别不会阻止这些查询。
+- **公网查询**在 Windows 手动代理启用时通过该代理访问 [ipify](https://www.ipify.org/)（api.ipify.org），失败时尝试 myip.ipip.net，均使用 HTTPS 并尊重系统代理例外规则。服务可见该次请求的出口 IP。代理地址、凭证和服务原始报错不会写入反馈包。
+- **未启用手动代理**时直接查询 ip-api.com 和 whois.pconline.com.cn，必要时请求 myip.ipip.net。服务方可见出口 IP，ip-api.com 使用明文 HTTP，查询可能经过系统 VPN 隧道。
 - **延迟检测**会向设备网关和公网地址 `223.5.5.5` 发送 ping，必要时尝试 `119.29.29.29`。
 - **设备控制**通过局域网明文 UDP 发送指令。程序内置设备接口的固定认证参数。状态窗口是本地桌面程序，不监听任何网络端口。
 - **游戏识别**默认开启，约每 8 秒在本机检查进程和前台窗口。可在窗口关闭，或添加自定义游戏进程名。
@@ -129,7 +130,7 @@ EXE 版默认在程序所在目录保存数据。目录不可写时，改用 `%L
 
 - **从 v1.2.x 升级**时先右键托盘退出旧版，将 MiFiPilot.exe 放进原 MiFiNetWatch.exe 所在目录，再启动新程序。保留原数据文件，无需复制或重置。确认设置与记录正常后，可移除旧 EXE。
 - 若原先启用了同目录旧 EXE 的标准开机自启项，新版首次启动会更新其路径。自定义启动命令需自行修改。旧快捷方式请改指向 MiFiPilot.exe，或右键托盘选择「创建开始菜单快捷方式」。
-- **从 v1.3.0 升级**可运行 MiFiPilot-v1.4.0-Setup.exe。它会查找当前运行或标准自启项中的旧版，否则请选中原 MiFiPilot.exe。确认路径后点击「安装并重启」。如原程序在运行，按提示从旧托盘退出一次。此助手只用于已有安装，不需要解压。
+- **从 v1.3.0 升级**可退出旧版后在原目录替换 `MiFiPilot.exe`。如需使用迁移助手，可在另一目录中运行 `MiFiPilot.exe --upgrade`。普通双击不会弹出旧程序选择框。
 - **从 v1.4.0 起**，Windows 版可从托盘检查更新。安装目录须可写，文件名保持 MiFiPilot.exe。仅接受原仓库的 MiFiPilot-v版本号-Windows.zip，核对 GitHub 附件大小与 SHA-256、程序名和版本。摘要和文件均来自 GitHub，程序没有独立的发布者签名。
 - 更新仅替换 EXE。安装前备份原程序，新版启动失败时尝试恢复旧版。文件被占用无法回退时会提示备份路径。源码版请自行更新源码。
 - **卸载 EXE**时先取消开机自启，再退出程序、删除 EXE 和已创建的开始菜单快捷方式。按需清理数据目录。
@@ -152,13 +153,18 @@ python -m pip install pyinstaller Pillow
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build_exe.ps1
 ```
 
-输出文件为 `dist\MiFiPilot.exe` 和同内容的升级助手 `dist\MiFiPilot-v1.4.0-Setup.exe`。保留升级助手的 -Setup.exe 后缀以进入升级流程。构建脚本会显示文件大小及 SHA-256。
+输出文件为 `dist\MiFiPilot.exe`。构建脚本会显示文件大小及 SHA-256。
 
 ## 许可与声明
 
 本项目采用 [MIT 许可证](LICENSE)，与设备厂商及运营商无隶属关系。运营商标识归各自权利人所有。
 
 ## 版本日志
+
+### v1.4.1（Windows）
+
+- 单文件 EXE 可直接启动，旧版迁移仅在明确指定参数时执行。
+- 修复开启 Windows 系统代理后仍按直连运营商显示的问题，区分代理待检测、已验证及无法验证状态。
 
 ### v1.4.0（Windows）
 

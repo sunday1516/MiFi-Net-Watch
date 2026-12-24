@@ -10,7 +10,7 @@ from pathlib import Path
 
 import watch
 
-VERSION = "1.4.0"
+VERSION = "1.4.1"
 PROJECT = "sunday1516/MiFi-Net-Watch"
 RELEASES = f"https://github.com/{PROJECT}/releases"
 API = f"https://api.github.com/repos/{PROJECT}/releases?per_page=30"
@@ -129,7 +129,7 @@ def safe_log(text):
                     break
             record.update(_error_details(detail))
         else:
-            for label in ("中国移动", "中国联通", "中国电信", "中国广电", "VPN/代理出口"):
+            for label in ("中国移动", "中国联通", "中国电信", "中国广电", "VPN/代理出口", "系统代理未验证"):
                 if label in detail.split("|", 1)[0]:
                     record["carrier"] = label
                     break
@@ -177,6 +177,8 @@ def diagnostic_files(base):
                    action=_choice(state.get("action"), _ACTIONS),
                    mode=_choice(state.get("mode"), ("auto", "manual")))
     vpn = state.get("vpn")
+    if isinstance(vpn, dict) and vpn.get("system_proxy") in ("verified", "unverified"):
+        current["system_proxy"] = vpn["system_proxy"]
     reasons = vpn.get("reasons") if isinstance(vpn, dict) else None
     if isinstance(reasons, list):
         current["signals"] = [key for key in ("命中 VPN 网卡路由", "可能存在分流", "活动虚拟网卡",

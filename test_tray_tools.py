@@ -33,7 +33,7 @@ class SupportTests(unittest.TestCase):
                     write.assert_not_called()
 
     def test_brand_update(self):
-        self.assertEqual(tools.VERSION, "1.4.0")
+        self.assertEqual(tools.VERSION, "1.4.1")
         self.assertEqual(tools.latest_windows([release("v1.3.0", "MiFiPilot-v1.3.0-Windows.zip")]), "v1.3.0")
 
     def test_privacy(self):

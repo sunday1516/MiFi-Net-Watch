@@ -75,7 +75,7 @@ class VpnTests(unittest.TestCase):
             if 'ip-api.com' in url:
                 return json.dumps(dict(status='success',countryCode='CN',isp='中国移动',query=CN['ip'])).encode()
             return json.dumps(dict(ip=CN['ip'],addr='中国移动')).encode()
-        with patch.object(w,'http_get',side_effect=http):
+        with patch.object(w,'_proxy_config',return_value=('', False)), patch.object(w,'http_get',side_effect=http):
             self.assertEqual(w.current_verdict()['cls'],'vpn')
 
     def test_banner_changes(self):
