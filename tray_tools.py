@@ -10,7 +10,7 @@ from pathlib import Path
 
 import watch
 
-VERSION = "1.4.1"
+VERSION = "1.4.2"
 PROJECT = "sunday1516/MiFi-Net-Watch"
 RELEASES = f"https://github.com/{PROJECT}/releases"
 API = f"https://api.github.com/repos/{PROJECT}/releases?per_page=30"

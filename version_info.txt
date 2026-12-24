@@ -1,8 +1,8 @@
 # UTF-8
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 4, 1, 0),
-    prodvers=(1, 4, 1, 0),
+    filevers=(1, 4, 2, 0),
+    prodvers=(1, 4, 2, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -18,12 +18,12 @@ VSVersionInfo(
           [
             StringStruct('CompanyName', 'MiFiPilot'),
             StringStruct('FileDescription', 'MiFiPilot 随航 - 随身 WiFi 运营商监控'),
-            StringStruct('FileVersion', '1.4.1.0'),
+            StringStruct('FileVersion', '1.4.2.0'),
             StringStruct('InternalName', 'MiFiPilot'),
             StringStruct('LegalCopyright', 'MIT License'),
             StringStruct('OriginalFilename', 'MiFiPilot.exe'),
             StringStruct('ProductName', 'MiFiPilot 随航'),
-            StringStruct('ProductVersion', '1.4.1.0'),
+            StringStruct('ProductVersion', '1.4.2.0'),
           ],
         )
       ]

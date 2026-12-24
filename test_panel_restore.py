@@ -19,21 +19,50 @@ def smoke():
         errors.append(str(value) or repr(exc))
         root.quit()
     root.report_callback_exception = fail
-    panel = ui.PanelApp(root, managed=True)
     elapsed = []
-    start = None
+    frames = []
+    start = time.perf_counter()
 
-    def restored(event):
-        nonlocal start
-        if start is None or event.widget is not root:
-            return
-        elapsed.append(round((time.perf_counter()-start)*1000, 1))
-        start = None
-        if len(elapsed) == 1:
-            root.after(500, panel._hide)
-            root.after(800, wake)
+    def cards(widget):
+        for child in widget.winfo_children():
+            if isinstance(child, ui.Card) and child.winfo_viewable():
+                yield child
+            yield from cards(child)
+
+    def geometry():
+        visible = list(cards(panel._tabs[panel._active_tab]))
+        assert visible, "page is still empty"
+        result = {}
+        for c in visible:
+            size = c.winfo_width(), c.winfo_height()
+            assert c._painted_size == size, (c, c._painted_size, size)
+            assert size[1] >= c.body.winfo_reqheight() + 2 * ui.sp(c._pad), c
+            result[c] = size
+        return result
+
+    def check_stable():
+        assert geometry() == frames[-1], "cards resized after reveal"
+        if len(frames) == 1:
+            root.iconify()
+        elif len(frames) == 2:
+            panel._hide()
         else:
-            root.after(250, panel.close)
+            panel.close()
+            return
+        root.after(300, wake)
+
+    # Keep the real window invisible while testing the exact point of reveal.
+    attributes = root.attributes
+    def intercept(*args):
+        if args == ("-alpha",):
+            return 1.0
+        if args == ("-alpha", 1.0):
+            assert not root._presenting
+            elapsed.append(round((time.perf_counter()-start)*1000, 1))
+            frames.append(geometry())
+            root.after(600, check_stable)
+            return
+        return attributes(*args)
 
     def wake():
         nonlocal start
@@ -43,13 +72,13 @@ def smoke():
         tray.open_panel()
         tray.open_panel()
 
-    root.bind("<Map>", restored, add="+")
-    root.after(800, root.iconify)
-    root.after(1300, wake)
-    root.after(6000, root.quit)
+    root.attributes = intercept
+    panel = ui.PanelApp(root, managed=True)
+    root.after(10000, root.quit)
     root.mainloop()
-    print("restore event to window map (ms)", elapsed, "errors", errors)
-    assert not errors and len(elapsed) == 2
+    print("first frame and two restores (ms)", elapsed, "errors", errors)
+    assert not errors and len(frames) == 3
+    assert frames[0] == frames[1] == frames[2]
     assert panel._closing
 
 
@@ -60,7 +89,11 @@ if __name__ == "__main__":
          patch.object(ui, "WINDOW_TITLE", "MiFi panel test"), \
          patch.object(ui, "UI_PREFS_FILE", Path(folder)/"ui_prefs.json"), \
          patch.object(ui, "watcher_alive", return_value=True), \
-         patch.object(ui, "build_state", return_value=None), \
+         patch.object(ui, "build_state", return_value={
+             "state": {}, "watcher_alive": True, "device": {"snet": "测试卡"},
+             "device_live": True, "settings": {}, "lock": {"key": "mobile"},
+             "local_network": "系统代理已启用", "lock_enabled": False,
+         }), \
          patch.object(watch, "launch_detached", side_effect=AssertionError("unexpected process")), \
          patch.object(watch, "append_log", side_effect=AssertionError("unexpected log")):
         smoke()

@@ -397,7 +397,7 @@ def _proxy_changed(local, st):
     return ("系统代理已启用" in local) != bool((st.get("vpn") or {}).get("system_proxy"))
 
 
-def build_state() -> dict:
+def build_state(*, cached=False) -> dict:
     now = time.time()
     alive = watcher_alive()
     settings = watch.load_settings()
@@ -407,12 +407,12 @@ def build_state() -> dict:
     interval = settings.get("interval_min", watch.DEFAULT_INTERVAL)
     nxt = watch.next_aligned_ts(now, interval)
     st = load_state()
-    dev = live_device()
+    dev = None if cached else live_device()
     dev_live = dev is not None
     if "normal_net" in st:
         normal_net = bool(st.get("normal_net"))
     else:
-        normal_net = not dev_live
+        normal_net = not (cached or dev_live)
     if dev is None:
         dev = st.get("device") or None
     try:
@@ -431,6 +431,7 @@ def build_state() -> dict:
         "local_network": watch.local_network_status(),
         "device": dev,
         "device_live": dev_live,
+        "device_pending": cached,
         "sample_time": _dev_cache["t"],
         "net": net,
         "normal_net": normal_net,
@@ -868,62 +869,70 @@ class Tooltip:
 
 
 class Card(tk.Canvas):
-    """圆角卡片：Canvas 绘制圆角背景，内嵌 body 容器承载内容。"""
+    """让 Tk 按内容分配卡片空间，背景随最终尺寸绘制。"""
 
     def __init__(self, master, outer=BG, fill=CARD, border=BORDER, radius=16, pad=8, shadow=False):
-        super().__init__(master, bg=outer, highlightthickness=0, bd=0, height=4)
+        super().__init__(master, bg=outer, highlightthickness=0, bd=0, width=1, height=1)
         self._fill, self._border, self._radius, self._pad, self._shadow = fill, border, radius, pad, shadow
-        self._height_sync = None   # 可选 callable(card) -> 目标高度，用于让同一行的多张卡片等高
         self.body = tk.Frame(self, bg=fill)
-        self._win = self.create_window(pad, pad, window=self.body, anchor="nw")
-        self.bind("<Configure>", self._redraw)
-        self.body.bind("<Configure>", self._on_body)
-        self._tick()
+        # 子控件参与布局，首帧即可获得所需高度。同一行的卡片由 grid 自动等高。
+        self.body.pack(fill="both", expand=True, padx=pad, pady=pad)
+        self._paint_job = None
+        self._painted_size = None
+        self.bind("<Configure>", self._request_redraw)
 
-    def _on_body(self, _e=None):
-        try:
-            if self._height_sync is not None:
-                want = int(self._height_sync(self))
-            else:
-                want = self.body.winfo_reqheight() + 2 * sp(self._pad)
-            if abs(int(float(self.cget("height"))) - want) >= 1:
-                self.configure(height=want)
-        except Exception:
-            pass
+    def _request_redraw(self, event):
+        if self._paint_job is not None:
+            return
+        if (self.winfo_width(), self.winfo_height()) != self._painted_size:
+            self._paint_job = self.after_idle(self._redraw)
 
-    def _tick(self):
-        """窗口项未映射时不会触发 Configure，定时按内容所需高度调整卡片高度。"""
-        try:
-            self._on_body()
-        except Exception:
-            pass
-        try:
-            if self.winfo_exists():
-                self.after(500, self._tick)
-        except Exception:
-            pass
+    def _redraw(self):
+        self._paint_job = None
+        w, h = self.winfo_width(), self.winfo_height()
+        if min(w, h) <= 2 or self._painted_size == (w, h):
+            return
+        self.delete("bgshape")
+        self._draw_background(w, h)
+        self._painted_size = (w, h)
 
-    def _redraw(self, _e=None):
-        try:
-            w, h = self.winfo_width(), self.winfo_height()
-            if w <= 2 or h <= 2:
-                return
-            pad = sp(self._pad)
-            self.itemconfigure(self._win, width=max(1, w - 2 * pad), height=max(1, h - 2 * pad))
-            self.delete("bgshape")
-            self._layers = {}
-            lw, lh = w / SCALE, h / SCALE
-            x2, y2 = lw - 0.5, lh - 0.5
-            if self._shadow:
-                _round_rect(self, 0.5, 1.5, x2, y2, self._radius, fill="#ececf2", outline="", tags="bgshape")
-                _round_rect(self, 0.5, 0.5, x2, y2 - 1.0, self._radius, fill=self._fill, outline=self._border,
-                            width=1, tags="bgshape")
-            else:
-                _round_rect(self, 0.5, 0.5, x2, y2 - 0.5, self._radius, fill=self._fill, outline=self._border,
-                            width=1, tags="bgshape")
-            self.tag_lower("bgshape")
-        except Exception:
-            pass
+    def _draw_background(self, w, h):
+        # 仅四角需要抗锯齿。直边和填充由 Canvas 绘制，窗口变宽时复用原来的角。
+        radius = min(sp(self._radius), w // 2, h // 2)
+        edge = min(radius + 3, w // 2, h // 2)
+        stroke = sp(1) if self._border else 0
+        shadow = sp(1) if self._shadow else 0
+        top = self.winfo_toplevel()
+        if not hasattr(top, "_card_corners"):
+            top._card_corners = {}
+        cache = top._card_corners
+        key = (radius, edge, self._fill, self._border, stroke, shadow)
+        if key not in cache:
+            side = edge * 2
+            k = 4
+            image = Image.new("RGBA", (side*k, side*k))
+            pen = ImageDraw.Draw(image)
+            if shadow:
+                pen.rounded_rectangle((0, shadow*k, side*k-1, side*k-1), radius*k, fill="#ececf2")
+            pen.rounded_rectangle((0, 0, side*k-1, (side-shadow)*k-1), radius*k, fill=self._fill,
+                                  outline=self._border or None, width=stroke*k)
+            image = image.resize((side, side), Image.Resampling.LANCZOS)
+            cache[key] = tuple(ImageTk.PhotoImage(image.crop((x, y, x+edge, y+edge)), master=top)
+                               for y in (0, edge) for x in (0, edge))
+
+        def rect(x1, y1, x2, y2, color):
+            self.create_rectangle(x1/SCALE, y1/SCALE, x2/SCALE, y2/SCALE,
+                                  fill=color, outline="", tags="bgshape")
+
+        rect(edge, 0, w-edge, h-shadow, self._border or self._fill)
+        rect(0, edge, w, h-edge, self._border or self._fill)
+        if stroke:
+            rect(edge, stroke, w-edge, h-shadow-stroke, self._fill)
+            rect(stroke, edge, w-stroke, h-edge, self._fill)
+        if shadow:
+            rect(edge, h-shadow, w-edge, h, "#ececf2")
+        for pos, photo in zip(((0, 0), (w-edge, 0), (0, h-edge), (w-edge, h-edge)), cache[key]):
+            self.create_image(pos[0]/SCALE, pos[1]/SCALE, image=photo, anchor="nw", tags="bgshape")
 
 
 class Pill(tk.Canvas):
@@ -1188,7 +1197,14 @@ class ToggleSwitch(tk.Canvas):
             target = 1.0 if bool(self.var.get()) else 0.0
         except Exception:
             return
-        if abs(target - self._pos) < 0.002:
+        if abs(target - self._pos) < 0.002 and self._anim is None:
+            return
+        if getattr(self.winfo_toplevel(), "_presenting", False):
+            if self._anim is not None:
+                self.after_cancel(self._anim)
+                self._anim = None
+            self._pos = target
+            self._paint()
             return
         self._animate(target)
 
@@ -1609,6 +1625,11 @@ class PanelApp:
         self._hist_full = {}
         self._clients_full = ""
         self._ready = False
+        self._frame_id = 0
+        self.root._presenting = False
+        self._alpha = root.attributes("-alpha")
+        self._begin_frame()
+        threading.Thread(target=self._state_loop, daemon=True, name="mifi-ui-state").start()
 
         root.title(WINDOW_TITLE)
         prefs = self._load_prefs()
@@ -1658,10 +1679,10 @@ class PanelApp:
             tab0 = 0
         if tab0:
             self.seg._set_index_now(tab0)
-            self._switch_tab(tab0)
+        self._switch_tab(tab0)
         self._ready = True
-
-        threading.Thread(target=self._state_loop, daemon=True, name="mifi-ui-state").start()
+        self._render_latest()
+        self._queue_frame()
         if managed:
             threading.Thread(target=self._watchdog, daemon=True, name="mifi-ui-watch").start()
         if self._show_event:
@@ -1809,7 +1830,7 @@ class PanelApp:
         vsb = ttk.Scrollbar(parent, orient="vertical", command=canvas.yview)
         canvas.configure(yscrollcommand=vsb.set)
         inner = tk.Frame(canvas, bg=BG)
-        win = canvas.create_window((0, 0), window=inner, anchor="nw")
+        win = None
 
         def on_inner(_e=None):
             try:
@@ -1818,7 +1839,11 @@ class PanelApp:
                 pass
 
         def on_canvas(e):
-            canvas.itemconfigure(win, width=e.width)
+            nonlocal win
+            if win is None:
+                win = canvas.create_window((0, 0), window=inner, width=e.width, anchor="nw")
+            else:
+                canvas.itemconfigure(win, width=e.width)
 
         inner.bind("<Configure>", on_inner)
         canvas.bind("<Configure>", on_canvas)
@@ -1851,7 +1876,7 @@ class PanelApp:
         tk.Label(left,image=self._brand,bg=BG,bd=0).pack(side="left",padx=(0,12))
         self._label(left, "MiFiPilot 随航", size=17, bold=True, fg=TEXT, bg=BG).pack(anchor="w")
         self._label(
-            left, "网络监控与设备管理 · v1.4.1",
+            left, "网络监控与设备管理 · v1.4.2",
             size=10, fg=MUTED, bg=BG,
         ).pack(anchor="w", pady=(1, 0))
         right = tk.Frame(top, bg=BG)
@@ -1880,12 +1905,10 @@ class PanelApp:
         self.tab_holder.rowconfigure(0,weight=1)
         self.tab_holder.columnconfigure(0,weight=1)
         self._save_job = None
-        for tab in self._tabs:
-            tab.grid(row=0,column=0,sticky="nsew")
+        self._active_tab = None
         self._build_tab_status(tab1)
         self._build_tab_metrics(tab2)
         self._build_tab_records(tab3)
-        self._switch_tab(0)
 
     def _switch_tab(self, idx):
         if self._ready:
@@ -1894,7 +1917,11 @@ class PanelApp:
             self._save_job = self.root.after(350,lambda:self._save_prefs(tab=idx))
             if self.latest:
                 self.render(self.latest)
-        self._tabs[idx].tkraise()
+        if idx != self._active_tab:
+            if self._active_tab is not None:
+                self._tabs[self._active_tab].grid_remove()
+            self._tabs[idx].grid(row=0, column=0, sticky="nsew")
+            self._active_tab = idx
 
     # ---------------- Tab 1
     def _build_tab_status(self, tab):
@@ -2247,14 +2274,6 @@ class PanelApp:
         self._label(hb2, "看护阈值：电量 ≤20%（未充电）提醒、温度 ≥45℃ 偏热、≥48℃ 警戒", size=9, fg=FAINT,
                     bg=CARD, wraplength=470).pack(anchor="w", padx=22, pady=(0, 12))
 
-        # 同一行的两张卡片保持等高：以内容更高的那张为准，多出的高度由图表画布吸收
-        def _sync_card_pair(_card=None):
-            return max(tr.body.winfo_reqheight(), hl.body.winfo_reqheight()) + 2 * sp(tr._pad)
-
-        for _c in (tr, hl):
-            _c._height_sync = _sync_card_pair
-            _c._on_body()
-
     def _make_stat(self, parent, idx, title, sub="—", cols=2):
         tk = self.tk
         row, col = divmod(idx, cols)
@@ -2354,6 +2373,46 @@ class PanelApp:
             _kernel32.CloseHandle(handle)
             self._show_event = None
 
+    def _begin_frame(self):
+        """透明状态下映射真正的窗口，完成布局和绘制后一次显示。"""
+        if self.root._presenting:
+            return
+        self.root._presenting = True
+        self._frame_id += 1
+        try:
+            self.root.attributes("-alpha", 0.0)
+        except tk.TclError:
+            pass
+
+    def _queue_frame(self):
+        # 让 Tk 先消化本次 Map 带来的 Configure / Expose 事件。
+        frame = self._frame_id
+        self._frame_deadline = time.monotonic() + 0.5
+        self.root.after_idle(lambda: self.root.after(0, self._finish_frame, frame))
+
+    def _finish_frame(self, frame):
+        if self._closing or not self.root._presenting or self._frame_id != frame:
+            return
+        # 滚动区内嵌窗口可能在根窗口之后才收到 Map。只在未就绪时让出事件循环。
+        tab = self._tabs[self._active_tab]
+        page = next((inner for canvas, inner in self._scrolls if canvas.master is tab), tab)
+        if not page.winfo_viewable() and time.monotonic() < self._frame_deadline:
+            self.root.after(1, self._finish_frame, frame)
+            return
+        try:
+            self._render_latest()
+            self.root.update_idletasks()
+            if sys.platform == "win32" and self.root.winfo_ismapped():
+                # 把尚未处理的子窗口重绘一并提交，不重新作废整页。
+                user = ctypes.WinDLL("user32")
+                user.RedrawWindow.argtypes = [wt.HWND, wt.LPVOID, wt.HANDLE, wt.UINT]
+                user.RedrawWindow(self.root.winfo_id(), None, None, 0x0080 | 0x0100)
+                self.root.update_idletasks()
+        finally:
+            self.root._presenting = False
+            if not self._closing and self._visible.is_set():
+                self.root.attributes("-alpha", self._alpha)
+
     def _on_unmap(self, event):
         if event.widget is self.root and not self._closing and self._visible.is_set():
             self.root.after_idle(self._hide_minimized)
@@ -2371,6 +2430,7 @@ class PanelApp:
         if self.root.state() in ("normal", "zoomed"):
             self._save_prefs(tab=self.seg._idx)
         self._visible.clear()
+        self.root._presenting = False
         self.root.withdraw()
 
     def _restore(self, _event=None):
@@ -2381,19 +2441,24 @@ class PanelApp:
             self._has_rate = False
             self._visible.set()
         if self.root.state() in ("withdrawn", "iconic"):
+            self._begin_frame()
+            self._render_latest()
             self.root.deiconify()
+            self._queue_frame()
         window = self.root.grab_current() or self.root
         window = window.winfo_toplevel()
         window.lift()
         window.focus_force()
 
     def _state_loop(self):
+        # 先读缓存，与界面创建并行。首帧不等待设备 UDP 超时。
+        cached = True
         while not self._closing:
             self._visible.wait()
             if self._closing:
                 break
             try:
-                snap = build_state()
+                snap = build_state(cached=cached)
             except Exception:
                 snap = None
             if snap is not None:
@@ -2401,6 +2466,9 @@ class PanelApp:
                 with self.lock:
                     self.latest = snap
                     self.seq += 1
+            if cached:
+                cached = False
+                continue
             time.sleep(0.8)
 
     def _watchdog(self):
@@ -2430,7 +2498,7 @@ class PanelApp:
             if not self._closing:
                 self.root.after(100, self._drain_queue)
 
-    def _poll_snapshot(self):
+    def _render_latest(self):
         if self._closing:
             return
         with self.lock:
@@ -2444,7 +2512,11 @@ class PanelApp:
                     watch.append_log(f"{datetime.now():%Y-%m-%d %H:%M:%S} [ERROR] ui render: {exc!r}")
                 except Exception:
                     pass
-        self.root.after(150, self._poll_snapshot)
+
+    def _poll_snapshot(self):
+        if not self._closing:
+            self._render_latest()
+            self.root.after(150, self._poll_snapshot)
 
     def _countdown_loop(self):
         if self._closing:
@@ -2518,7 +2590,8 @@ class PanelApp:
 
     def set_busy(self, on: bool):
         self.busy = bool(on)
-        normal = bool((self.latest or {}).get("normal_net"))
+        data = self.latest or {}
+        normal = bool(data.get("normal_net") or data.get("device_pending"))
         if (self.busy,normal) == getattr(self,"_busy_key",None):
             return
         self._busy_key = (self.busy,normal)
@@ -3359,6 +3432,10 @@ class PanelApp:
                     self._clients_full = "已连接设备：\n" + "\n".join(fulls)
             else:
                 self.dev_clients.configure(text="暂无已连接设备列表")
+        elif d.get("device_pending"):
+            self.dev_title.configure(text="正在读取随身 WiFi 设备…")
+            self.dev_badge.configure(text="连接中", bg=ST["neutral"][0], fg=ST["neutral"][1])
+            self._update_live_speed(d, False, normal)
         else:
             self.dev_title.configure(text="未连上随身 WiFi 设备")
             self.dev_badge.configure(text="设备不可达", bg=ST["warn"][0], fg=ST["warn"][1])
@@ -3374,12 +3451,10 @@ class PanelApp:
             label.configure(text=value)
         self.set_busy(self.busy)
 
-        # Populate charts on the first snapshot, before the first tab change.
-        if self.seg._idx == 1 or not getattr(self,"_charts_ready",False):
+        if self.seg._idx == 1:
             self.render_latency(tel, d, normal)
             self.render_traffic(tel, dev, live, normal)
             self.render_health(tel, dev, normal)
-            self._charts_ready = True
         if self.seg._idx == 2:
             self.render_timeline(tel)
             self.render_history(d.get("history") or [])
